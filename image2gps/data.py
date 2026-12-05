@@ -26,6 +26,7 @@ class Sample:
     timestamp_ns: int = 0
     split_group: str = ""
     train_only: bool = False
+    split: str = ""
 
 
 def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
@@ -61,10 +62,16 @@ def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
                     train_only = (row.get("train_only") or "").strip().lower()
                     if train_only not in ("", "true", "false"):
                         raise ValueError("train_only must be true or false")
+                    split = (row.get("split") or "").strip().lower()
+                    if split not in ("", "train", "validation"):
+                        raise ValueError("split must be train or validation")
+                    if train_only == "true" and split == "validation":
+                        raise ValueError("train-only samples cannot be assigned to validation")
                     samples.append(Sample(
                         path.parent / relative, name, gps, (sine / norm, cosine / norm),
                         recording, timestamp, row.get("split_group") or recording,
                         train_only=train_only == "true",
+                        split=split,
                     ))
                 else:
                     samples.append(Sample(path.parent / relative, name, gps))
@@ -78,6 +85,15 @@ def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
 
 
 def split_training(samples: list[Sample], fraction: float, gap_seconds: float, seed: int):
+    if any(sample.split for sample in samples):
+        training = [sample for sample in samples if sample.split == "train"]
+        validation = [sample for sample in samples if sample.split == "validation"]
+        if len(training) + len(validation) != len(samples):
+            raise ValueError("A fixed split requires a split assignment for every usable sample.")
+        if not training or not validation:
+            raise ValueError("A fixed split requires both training and validation samples.")
+        return training, validation
+
     groups = {}
     for sample in samples:
         groups.setdefault(sample.split_group or sample.recording, []).append(sample)

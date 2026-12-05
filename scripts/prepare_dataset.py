@@ -495,6 +495,9 @@ def main():
             else:
                 added = list(video_rows)
                 fields = tuple(dict.fromkeys((*existing[0].keys(), *TRAIN_FIELDS)))
+                if any(row.get("split") for row in existing):
+                    for row in added:
+                        row["split"] = "train"
                 write_csv(staged / "train.csv", fields, chain(existing, added))
                 copy_filter_audit(base, staged, added)
             staged.rename(output)

@@ -51,6 +51,7 @@ def training_point(row):
     return {
         "point": coordinates(row),
         "heading": number(heading) % 360 if heading else None,
+        "split": (row.get("split") or "").strip().lower(),
     }
 
 
@@ -163,7 +164,11 @@ def main():
             candidate = prediction_path.with_name("validation_predictions.csv")
             if candidate.is_file():
                 validation_path = candidate
-        validation = attach_predictions(validation_path, train)
+        validation = {name: point for name, point in train.items() if point["split"] == "validation"}
+        if validation:
+            attach_predictions(validation_path, validation)
+        else:
+            validation = attach_predictions(validation_path, train)
         attach_predictions(prediction_path, test)
         if not train and not test:
             raise ValueError("No points found in the processed manifests")

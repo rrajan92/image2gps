@@ -15,9 +15,20 @@ python3 scripts/prepare_dataset.py --append-videos-to data/processed-filtered \
   --motion-mask --output data/processed-filtered-videos
 ```
 
-The append command processes new SensorLogger clips and reuses the images, labels, and test manifest from the supplied dataset. New recordings are marked `train_only=true`, so the grouped splitter keeps them in the training fold. A recording is treated as a whole group. The existing validation selection is preserved when the appended recordings have new group IDs. Use `--data-dir data/processed-filtered-videos` for the next training run.
+The append command processes new SensorLogger clips and reuses the images, labels, and test manifest from the supplied dataset. New recordings are marked `train_only=true`, so the grouped splitter keeps them in the training fold. A recording is treated as a whole group. For a dataset with a fixed split, the appended frames are assigned to training.
 
 With `--motion-mask`, the exporter keeps every decoded native frame and writes `is_valid`, `invalid_reason`, and the motion measurements to the manifest. A frame is marked as moving when median GPS speed within 1.5 seconds on either side is at least 0.8 m/s, or when median 0.2-second gravity-direction change within 0.6 seconds on either side is at least 3°. The gravity signal remains useful where GPS speed is unavailable. The exporter also masks frames with unusable timing, GPS, or heading. Adjust the thresholds with `--motion-speed` and `--motion-tilt`. Training and the dataset map skip masked rows while the images remain available for review.
+
+### Hold out one A and one B photo session
+
+```sh
+python3 scripts/holdout_photo_sessions.py --input data/processed-filtered-videos \
+  --output data/processed-session-holdout \
+  --validation-a 2026-11-14_cloudy-evening_A \
+  --validation-b 2026-11-19_sunny-afternoon_B
+```
+
+Use `--data-dir data/processed-session-holdout` for the next training run. The `split` column in `train.csv` fixes the fold assignments independently of the seed and validation fraction. Both held-out photo sessions go to validation, and every video goes to training with its existing frame masks. Photo sites can recur across sessions, so this split measures performance on new captures at known locations.
 
 ## Alignment and heading
 
@@ -49,14 +60,15 @@ Use Python 3.12 for the pinned PyTorch and torchvision versions.
 ```sh
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-TORCH_HOME="$PWD/data/.torch" .venv/bin/python -m image2gps.train
+TORCH_HOME="$PWD/data/.torch" .venv/bin/python -m image2gps.train \
+  --data-dir data/processed-session-holdout
 ```
 
 The first run downloads the ImageNet weights. Training defaults to 20 epochs on CUDA, Apple MPS, or CPU, depending on availability. The shared ResNet-18 backbone stays frozen by default. With more recordings, `--fine-tune` also trains its final stage at one tenth the head learning rate. Use `--fine-tune-layer3` to train the final two stages, with `layer3` at one hundredth the head learning rate. The backbone keeps its pretrained batch-normalization statistics in both modes. The dataset applies EXIF orientation, preserves the full image with aspect-ratio padding, and uses the backbone's ImageNet normalization. Training augmentation adjusts colors and brightness while preserving camera orientation. [Torchvision ResNet-18 weights](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.resnet18.html)
 
 The model predicts local east and north offsets. The origin and shared meter scale are fitted from the training fold alone, and the loss uses Smooth L1 on the scaled coordinates. The heading head learns the sine and cosine of true-north bearing with mean squared error. Validation reports geographic error in meters and shortest angular error in degrees.
 
-With one video recording, the final 20% of frames are held out for validation and the five seconds before the holdout are excluded from training. For mixed data, validation holds out entire groups. A photo point ID groups every direction and repeat attempt across collection sessions. Each SensorLogger recording is its own group. The checkpoint is selected using the combined validation loss. The original test split is evaluated with the location head after checkpoint selection.
+For manifests without fixed assignments, validation holds out entire groups. A photo point ID groups every direction and repeat attempt across collection sessions, and each SensorLogger recording is its own group. With one eligible video recording, the default fallback holds out the final 20% of frames and excludes the five seconds before the holdout from training. The checkpoint is selected using the combined validation loss. The original test split is evaluated with the location head after checkpoint selection.
 
 The output directory defaults to `runs/image2gps/`. It contains `checkpoint.pt` with the learned weights and GPS transform, `metrics.json` with the training history and evaluation metrics, and prediction CSVs for validation and test. The validation CSV includes measured and predicted headings and angular error. Both CSVs include predicted latitude, longitude, and location error in meters. Metrics include a baseline that predicts the training GPS origin for every photo. Use a fresh `--output` for another run.
 

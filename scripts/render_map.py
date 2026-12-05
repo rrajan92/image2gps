@@ -30,10 +30,12 @@ def coordinates(row, prefix=""):
     return [latitude, longitude]
 
 
-def read_points(path, parse_row):
+def read_points(path, parse_row, *, skip_masked=False):
     with path.open(newline="", encoding="utf-8-sig") as source:
         result = {}
         for line, row in enumerate(csv.DictReader(source), start=2):
+            if skip_masked and (row.get("is_valid") or "").strip().lower() == "false":
+                continue
             try:
                 name = row["image"]
                 if not name or name in result:
@@ -151,7 +153,7 @@ def main():
         parser.error("port must be between 0 and 65535")
 
     try:
-        train = read_points(args.data_dir / "train.csv", training_point)
+        train = read_points(args.data_dir / "train.csv", training_point, skip_masked=True)
         test = read_points(args.data_dir / "test.csv", lambda row: {"point": coordinates(row)})
         prediction_path = args.predictions
         if prediction_path is None and args.data_dir.resolve() == DEFAULT_DATA.resolve() and DEFAULT_PREDICTIONS.is_file():

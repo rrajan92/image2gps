@@ -41,7 +41,7 @@ func captureTimes(_ asset: AVAsset) async throws -> [(pts: Int64, epoch: Int64)]
     return times.sorted { $0.pts < $1.pts }
 }
 
-func extract(_ video: URL, to outputFolder: URL, fps: Double) async throws {
+func extract(_ video: URL, to outputFolder: URL, fps: Double?) async throws {
     let asset = AVURLAsset(url: video)
     guard let track = try await asset.loadTracks(withMediaType: .video).first else {
         throw failure("No video track in \(video.lastPathComponent)")
@@ -85,18 +85,26 @@ func extract(_ video: URL, to outputFolder: URL, fps: Double) async throws {
         let frameIndex = nextFrameIndex
         nextFrameIndex += 1
         let relativePTS = pts - (firstPTS ?? pts)
-        guard relativePTS.seconds >= slot / fps else { continue }
-        slot = max(slot + 1, floor(relativePTS.seconds * fps) + 1)
+        if let fps {
+            guard relativePTS.seconds >= slot / fps else { continue }
+            slot = max(slot + 1, floor(relativePTS.seconds * fps) + 1)
+        }
 
+        let (fallbackEpoch, overflow) = (filenameMS * 1_000_000)
+            .addingReportingOverflow(nanoseconds(relativePTS))
+        guard !overflow else { throw failure("Video timestamp exceeds the supported epoch range") }
         let absolutePTS = nanoseconds(pts)
         let epoch: Int64
         let source: String
         if captures.isEmpty {
-            let (fallbackEpoch, overflow) = (filenameMS * 1_000_000)
-                .addingReportingOverflow(nanoseconds(relativePTS))
-            guard !overflow else { throw failure("Video timestamp exceeds the supported epoch range") }
             epoch = fallbackEpoch
             source = "filename_pts"
+        } else if frameIndex == 0, let first = captures.first,
+                  abs(first.epoch - filenameMS * 1_000_000) <= 1_000_000 {
+            // Sensor Logger names the video after the first capture, even if the metadata
+            // track starts later in the MP4 presentation timeline.
+            epoch = first.epoch
+            source = "embedded"
         } else {
             while captureIndex + 1 < captures.count,
                   abs(captures[captureIndex + 1].pts - absolutePTS)
@@ -104,11 +112,15 @@ func extract(_ video: URL, to outputFolder: URL, fps: Double) async throws {
                 captureIndex += 1
             }
             let capture = captures[captureIndex]
-            guard abs(capture.pts - absolutePTS) <= 20_000_000 else {
+            if abs(capture.pts - absolutePTS) <= 20_000_000 {
+                epoch = capture.epoch
+                source = "embedded"
+            } else if fps == nil {
+                epoch = fallbackEpoch
+                source = "filename_pts_unmatched"
+            } else {
                 throw failure("No capture timestamp within 20 ms of video frame \(frameIndex)")
             }
-            epoch = capture.epoch
-            source = "embedded"
         }
 
         let name = "frame_\(frameIndex).jpg"
@@ -131,8 +143,12 @@ func extract(_ video: URL, to outputFolder: URL, fps: Double) async throws {
 
 do {
     let args = CommandLine.arguments
-    guard args.count == 4, let fps = Double(args[3]), fps.isFinite, fps > 0 else {
-        throw failure("Usage: swift extract_frames.swift VIDEO OUTPUT_DIRECTORY FPS")
+    guard args.count == 4 else {
+        throw failure("Usage: swift extract_frames.swift VIDEO OUTPUT_DIRECTORY FPS|all")
+    }
+    let fps = Double(args[3])
+    if args[3] != "all" && !(fps.map { $0.isFinite && $0 > 0 } ?? false) {
+        throw failure("Frame rate must be a finite positive number or all")
     }
     try await extract(URL(fileURLWithPath: args[1]), to: URL(fileURLWithPath: args[2]), fps: fps)
 } catch {

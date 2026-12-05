@@ -25,6 +25,7 @@ class Sample:
     recording: str = ""
     timestamp_ns: int = 0
     split_group: str = ""
+    train_only: bool = False
 
 
 def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
@@ -38,6 +39,12 @@ def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
             raise ValueError(f"{path}: missing columns {', '.join(sorted(missing))}")
         for row in reader:
             try:
+                if require_heading:
+                    is_valid = (row.get("is_valid") or "").strip().lower()
+                    if is_valid not in ("", "true", "false"):
+                        raise ValueError("is_valid must be true or false")
+                    if is_valid == "false":
+                        continue
                 name = row["image"]
                 relative = Path(name)
                 if relative.is_absolute() or ".." in relative.parts or not relative.parts:
@@ -51,9 +58,13 @@ def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
                     recording, timestamp = row["recording"], int(row["timestamp_ns"])
                     if not math.isfinite(norm) or norm < 1e-6 or not recording or timestamp <= 0:
                         raise ValueError("invalid heading, recording ID, or timestamp")
+                    train_only = (row.get("train_only") or "").strip().lower()
+                    if train_only not in ("", "true", "false"):
+                        raise ValueError("train_only must be true or false")
                     samples.append(Sample(
                         path.parent / relative, name, gps, (sine / norm, cosine / norm),
                         recording, timestamp, row.get("split_group") or recording,
+                        train_only=train_only == "true",
                     ))
                 else:
                     samples.append(Sample(path.parent / relative, name, gps))
@@ -70,18 +81,24 @@ def split_training(samples: list[Sample], fraction: float, gap_seconds: float, s
     groups = {}
     for sample in samples:
         groups.setdefault(sample.split_group or sample.recording, []).append(sample)
-    if len(groups) > 1:
-        group_ids = sorted(groups)
+    train_only_groups = {
+        key for key, group in groups.items() if any(sample.train_only for sample in group)
+    }
+    group_ids = sorted(groups.keys() - train_only_groups)
+    if not group_ids:
+        raise ValueError("No validation candidates remain after applying the train-only groups.")
+    if len(group_ids) > 1:
         random.Random(seed).shuffle(group_ids)
         count = min(len(group_ids) - 1, math.ceil(len(group_ids) * fraction))
         validation = [sample for key in group_ids[:count] for sample in groups[key]]
         training = [sample for key in group_ids[count:] for sample in groups[key]]
     else:
-        ordered = sorted(samples, key=lambda sample: sample.timestamp_ns)
+        ordered = sorted(groups[group_ids[0]], key=lambda sample: sample.timestamp_ns)
         count = math.ceil(len(ordered) * fraction)
         validation = ordered[-count:]
         cutoff = validation[0].timestamp_ns - round(gap_seconds * 1_000_000_000)
         training = [sample for sample in ordered[:-count] if sample.timestamp_ns < cutoff]
+    training.extend(sample for sample in samples if (sample.split_group or sample.recording) in train_only_groups)
     if not training or not validation:
         raise ValueError("The validation split leaves no training samples. Reduce the validation gap or fraction.")
     return training, validation

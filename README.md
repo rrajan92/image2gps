@@ -8,6 +8,17 @@ python3 scripts/prepare_dataset.py
 
 The exporter reads SensorLogger recordings at `data/train/<recording>/`, labeled photo attempts at `data/train/<session>/<point-id>/attempt_*/`, and the test photos listed in `data/test/metadata.csv`. It writes the images and manifests into `data/processed/`. For another export, pass a new directory with `--output`. Use `--fps` to change the default sampling rate of one frame per second.
 
+### Append new video recordings to the training fold
+
+```sh
+python3 scripts/prepare_dataset.py --append-videos-to data/processed-filtered \
+  --motion-mask --output data/processed-filtered-videos
+```
+
+The append command processes new SensorLogger clips and reuses the images, labels, and test manifest from the supplied dataset. New recordings are marked `train_only=true`, so the grouped splitter keeps them in the training fold. A recording is treated as a whole group. The existing validation selection is preserved when the appended recordings have new group IDs. Use `--data-dir data/processed-filtered-videos` for the next training run.
+
+With `--motion-mask`, the exporter keeps every decoded native frame and writes `is_valid`, `invalid_reason`, and the motion measurements to the manifest. A frame is marked as moving when median GPS speed within 1.5 seconds on either side is at least 0.8 m/s, or when median 0.2-second gravity-direction change within 0.6 seconds on either side is at least 3°. The gravity signal remains useful where GPS speed is unavailable. The exporter also masks frames with unusable timing, GPS, or heading. Adjust the thresholds with `--motion-speed` and `--motion-tilt`. Training and the dataset map skip masked rows while the images remain available for review.
+
 ## Alignment and heading
 
 The exporter samples actual video presentation timestamps and uses the embedded SensorLogger capture timestamp for each sampled frame. When the timing track is absent, it uses the MP4 filename timestamp plus elapsed presentation time. `timestamp_source` records which method was used. The `timestamp_ns` column is capture time in epoch nanoseconds, and `video_pts_ns` is relative to the first video frame. [SensorLogger video timing reference](https://github.com/tszheichoi/awesome-sensor-logger/blob/main/VIDEO.md#aligning-video-with-sensor-data)

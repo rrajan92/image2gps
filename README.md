@@ -41,19 +41,32 @@ python3.12 -m venv .venv
 TORCH_HOME="$PWD/data/.torch" .venv/bin/python -m image2gps.train
 ```
 
-The first run downloads the ImageNet weights. Training defaults to 20 epochs on CUDA, Apple MPS, or CPU, depending on availability. The shared ResNet-18 backbone stays frozen by default. With more recordings, `--fine-tune` also trains its final block at one tenth the head learning rate. The dataset applies EXIF orientation, preserves the full image with aspect-ratio padding, and uses the backbone's ImageNet normalization. Training augmentation adjusts colors and brightness while preserving camera orientation. [Torchvision ResNet-18 weights](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.resnet18.html)
+The first run downloads the ImageNet weights. Training defaults to 20 epochs on CUDA, Apple MPS, or CPU, depending on availability. The shared ResNet-18 backbone stays frozen by default. With more recordings, `--fine-tune` also trains its final stage at one tenth the head learning rate. Use `--fine-tune-layer3` to train the final two stages, with `layer3` at one hundredth the head learning rate. The backbone keeps its pretrained batch-normalization statistics in both modes. The dataset applies EXIF orientation, preserves the full image with aspect-ratio padding, and uses the backbone's ImageNet normalization. Training augmentation adjusts colors and brightness while preserving camera orientation. [Torchvision ResNet-18 weights](https://docs.pytorch.org/vision/stable/models/generated/torchvision.models.resnet18.html)
 
 The model predicts local east and north offsets. The origin and shared meter scale are fitted from the training fold alone, and the loss uses Smooth L1 on the scaled coordinates. The heading head learns the sine and cosine of true-north bearing with mean squared error. Validation reports geographic error in meters and shortest angular error in degrees.
 
 With one video recording, the final 20% of frames are held out for validation and the five seconds before the holdout are excluded from training. For mixed data, validation holds out entire groups. A photo point ID groups every direction and repeat attempt across collection sessions. Each SensorLogger recording is its own group. The checkpoint is selected using the combined validation loss. The original test split is evaluated with the location head after checkpoint selection.
 
-The output directory defaults to `runs/image2gps/`. It contains `checkpoint.pt` with the learned weights and GPS transform, `metrics.json` with the training history and evaluation metrics, and `test_predictions.csv` with predicted latitude, longitude, and error in meters. Metrics include a baseline that predicts the training GPS origin for every photo. Use a fresh `--output` for another run.
+The output directory defaults to `runs/image2gps/`. It contains `checkpoint.pt` with the learned weights and GPS transform, `metrics.json` with the training history and evaluation metrics, and prediction CSVs for validation and test. The validation CSV includes measured and predicted headings and angular error. Both CSVs include predicted latitude, longitude, and location error in meters. Metrics include a baseline that predicts the training GPS origin for every photo. Use a fresh `--output` for another run.
 
 ```sh
 .venv/bin/python -m image2gps.train \
   --evaluate runs/image2gps/checkpoint.pt \
   --output runs/location-eval
 ```
+
+### Frozen DINOv2 experiment
+
+```sh
+.venv/bin/python -m pip install -r requirements-dino.txt
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m image2gps.train \
+  --data-dir data/processed-filtered --backbone dinov2-small \
+  --output runs/image2gps-filtered-dinov2
+```
+
+The DINOv2-S/14 encoder is frozen. Its global token feeds the shared projection and GPS head. The heading branch also uses patch features pooled separately in four image quadrants. The run trains 297,348 parameters across the shared projection and heads. It encodes one clean and two color-augmented views per training image and samples one cached view per epoch. Validation uses one clean view, and test inference uses the GPS head alone. Checkpoints include the encoder weights and configuration for local evaluation.
+
+To compare pooling methods, add `--dino-pooling gem` or `--dino-pooling gem-strips` and use a new output directory for each run. Both options add a location-only GeM residual over the frozen patch features with a fixed exponent of 3. The residual starts at zero and adds 768 trainable weights. The `gem` mode keeps the 2×2 heading quadrants. The `gem-strips` mode averages over height into four ordered columns. Use `--dino-pooling gem-strips-spatial` to also feed those ordered strips into a separate zero-initialized GPS residual. This adds 3,072 trainable weights. New DINOv2 runs use contiguous patch grids for consistent average pooling on CPU and Apple MPS. Older checkpoints retain their original pooling path when reloaded. Heading results from older MPS runs use that earlier path.
 
 ## View the dataset map
 
@@ -63,6 +76,26 @@ Generate the map and serve it at [localhost:8765](http://localhost:8765/).
 python3 scripts/render_map.py --serve
 ```
 
-Toggle training frames, test photos, training headings, and model predictions individually. Select a test photo to inspect its measured and predicted locations and error in meters. Dashed lines connect each prediction to its measured location.
+Use **Test** or **Validation** under **Compare predictions** to switch the prediction overlay. Training, validation, and test locations have independent layer controls. Test predictions have dashed lines to measured GPS. For validation, select an image to see that pair's line and its measured and predicted headings.
 
-The map uses `data/processed/` and the default run's `test_predictions.csv` when available. Use `--data-dir` or `--predictions` to map a different export or run. Without `--serve`, the script writes a standalone `data/dataset-map.html` file. The included Penn campus basemap works offline. [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+The map uses `data/processed/` and the default run's prediction CSVs when available. To load the expanded run, pass its test CSV. The exporter picks up the validation CSV alongside it.
+
+```sh
+python3 scripts/render_map.py --predictions runs/image2gps-expanded/test_predictions.csv
+```
+
+For a checkpoint without a validation prediction CSV, export it with `--evaluate path/to/checkpoint.pt --validation --output runs/validation-export`. For older checkpoints, use the original manifest and split options. Use `--validation-predictions` to point the map to that CSV explicitly. Without `--serve`, the script writes a standalone `data/dataset-map.html` file. The included Penn campus basemap works offline. [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+
+## Filter training data
+
+```sh
+.venv/bin/python scripts/filter_dataset.py
+```
+
+The filter writes a separate `data/processed-filtered/` dataset with an `exclusions.csv` audit and a `filter_summary.json` summary. It checks geographic bounds, label validity, image decoding, blank frames, and exact file duplicates. Manual exclusions are recorded in `config/filter_exclusions.csv`. The default rectangle follows the main survey footprint with a GPS margin. To adjust it, pass `--bounds SOUTH WEST NORTH EAST` and choose a new `--output`. The original export remains available for reproducing earlier runs.
+
+Use the filtered dataset for the next training run with `--data-dir data/processed-filtered`. The filter preserves all test rows and images. To review the retained and excluded locations on their own map, run the following command and open [localhost:8766](http://localhost:8766/).
+
+```sh
+python3 scripts/render_map.py --data-dir data/processed-filtered --output data/filtered-map.html --serve --port 8766
+```

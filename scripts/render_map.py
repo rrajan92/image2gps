@@ -56,7 +56,56 @@ def prediction(row):
     error = number(row["error_m"])
     if error < 0:
         raise ValueError("Prediction error must be nonnegative")
-    return {"point": coordinates(row, "predicted_"), "observed": coordinates(row), "error": error}
+    result = {"prediction": coordinates(row, "predicted_"), "observed": coordinates(row), "error": error}
+    if row.get("predicted_heading_deg"):
+        result["predicted_heading"] = number(row["predicted_heading_deg"]) % 360
+        result["heading_error"] = number(row["heading_error_deg"])
+        result["observed_heading"] = number(row["heading_deg"]) % 360
+    return result
+
+
+def attach_predictions(path, samples):
+    matched = {}
+    if path is None:
+        return matched
+    for name, prediction_row in read_points(path, prediction).items():
+        sample = samples.get(name)
+        if sample is None or any(
+            not math.isclose(a, b, rel_tol=0, abs_tol=1e-7)
+            for a, b in zip(prediction_row.pop("observed"), sample["point"])
+        ):
+            raise ValueError(f"{path}: stored GPS for {name!r} does not match its manifest")
+        if "observed_heading" in prediction_row:
+            observed_heading = prediction_row.pop("observed_heading")
+            if sample.get("heading") is None or abs(
+                (observed_heading - sample["heading"] + 180) % 360 - 180
+            ) > 0.001:
+                raise ValueError(f"{path}: stored heading for {name!r} does not match its manifest")
+        sample.update(prediction_row)
+        matched[name] = sample
+    return matched
+
+
+def load_filter_audit(data_dir):
+    summary_path = data_dir / "filter_summary.json"
+    if not summary_path.is_file():
+        return None
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    exclusions = []
+    with (data_dir / "exclusions.csv").open(newline="", encoding="utf-8-sig") as source:
+        for row in csv.DictReader(source):
+            try:
+                point = coordinates(row)
+            except (TypeError, ValueError):
+                # The audit CSV still records exclusions without plottable coordinates.
+                continue
+            exclusions.append({
+                "image": row["image"],
+                "point": point,
+                "reason": row["exclusion_reason"],
+                "detail": row["detail"],
+            })
+    return {"bounds": summary["bounds"], "excluded": exclusions}
 
 
 def script_json(value):
@@ -92,7 +141,8 @@ def serve(path, port):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
-    parser.add_argument("--predictions", type=Path)
+    parser.add_argument("--predictions", type=Path, help="test_predictions.csv from a run")
+    parser.add_argument("--validation-predictions", type=Path, help="validation_predictions.csv from the same run")
     parser.add_argument("--output", type=Path, default=Path("data/dataset-map.html"))
     parser.add_argument("--serve", action="store_true", help="serve the map on localhost")
     parser.add_argument("--port", type=int, default=8765)
@@ -106,19 +156,24 @@ def main():
         prediction_path = args.predictions
         if prediction_path is None and args.data_dir.resolve() == DEFAULT_DATA.resolve() and DEFAULT_PREDICTIONS.is_file():
             prediction_path = DEFAULT_PREDICTIONS
-        if prediction_path:
-            for name, row in read_points(prediction_path, prediction).items():
-                if name not in test or any(
-                    not math.isclose(a, b, rel_tol=0, abs_tol=1e-7)
-                    for a, b in zip(row["observed"], test[name]["point"])
-                ):
-                    raise ValueError(f"{prediction_path}: stored GPS for {name!r} does not match the test manifest")
-                test[name]["prediction"] = row["point"]
-                test[name]["error"] = row["error"]
+        validation_path = args.validation_predictions
+        if validation_path is None and prediction_path is not None:
+            candidate = prediction_path.with_name("validation_predictions.csv")
+            if candidate.is_file():
+                validation_path = candidate
+        validation = attach_predictions(validation_path, train)
+        attach_predictions(prediction_path, test)
         if not train and not test:
             raise ValueError("No points found in the processed manifests")
 
-        data = {"train": list(train.values()), "test": list(test.values())}
+        audit = load_filter_audit(args.data_dir)
+        data = {
+            "bounds": audit["bounds"] if audit else None,
+            "excluded": audit["excluded"] if audit else [],
+            "train": [sample for name, sample in train.items() if name not in validation],
+            "validation": list(validation.values()),
+            "test": list(test.values()),
+        }
         vendor = WEB / "vendor"
         html = Template((WEB / "map.html").read_text(encoding="utf-8")).substitute(
             leaflet_css=(vendor / "leaflet.css").read_text(encoding="utf-8"),

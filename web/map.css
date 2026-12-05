@@ -81,3 +81,22 @@ legend { margin: 0 6px 8px; }
   .sidebar { gap: 11px; }
   #photo-list button { font-size: 11px; padding-inline: 4px; }
 }
+:root { --validation: #2365a0; }
+.symbol.validation { border: 2px solid var(--validation); border-radius: 50%; }
+.map-marker.validation span { width: 13px; height: 13px; background: #f4f9fd; border: 2px solid var(--validation); }
+.map-marker.predictions.quiet span { width: 9px; height: 9px; opacity: .67; }
+.map-marker.predictions.active span { opacity: 1; }
+.split-switch { display: flex; gap: 3px; padding: 3px; margin: 8px 0 3px; border-radius: 8px; background: #eaf0ee; }
+.split-switch button { flex: 1; border: 1px solid transparent; border-radius: 6px; background: transparent; padding: 8px 3px; font: inherit; font-size: 13px; font-weight: 700; line-height: 1.2; color: var(--muted); cursor: pointer; }
+.split-switch button[aria-pressed="true"] { background: #fff; border-color: var(--border); color: #193d3e; }
+.photo-label { min-width: 0; display: grid; gap: 4px; }
+.photo-session { font: 11px/1.2 "Avenir Next", sans-serif; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.heading-icon.measured i { background: var(--validation); }
+.heading-icon.predicted i { background: var(--predictions); }
+.popup-images { list-style: none; padding: 0; margin: 6px 0 0; max-height: 180px; overflow: auto; }
+.popup-images button { width: 100%; text-align: left; cursor: pointer; color: var(--validation); font: 600 12px/1.3 ui-monospace, monospace; background: transparent; border: 0; border-radius: 4px; padding: 4px 0; }
+.popup-images button:hover { text-decoration: underline; }
+
+.symbol.excluded { color: #a43347; font: 750 18px/11px sans-serif; }
+.map-marker.excluded span { width: 15px; height: 15px; border-radius: 50%; background: #a43347; color: white; }
+.map-marker.excluded span::after { content: "×"; display: block; text-align: center; font: 700 12px/12px sans-serif; }

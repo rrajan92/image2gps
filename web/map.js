@@ -36,19 +36,28 @@ const labels = L.geoJSON(campus, {
   },
 }).addTo(map);
 
-const controls = Object.fromEntries(["train", "test", "predictions", "heading"].map((key) => [key, byId(key)]));
-const layers = Object.fromEntries(
-  ["train", "test", "predictions", "heading", "links"].map((key) => [key, L.layerGroup()])
+const observedKeys = ["train", "validation", "test", "excluded"];
+const comparisonKeys = ["test", "validation"];
+const controls = Object.fromEntries(
+  [...observedKeys, "predictions", "heading"].map((key) => [key, byId(key)])
 );
-const testMarkers = new Map();
-const predictionMarkers = new Map();
-const links = new Map();
+const layers = Object.fromEntries(
+  [...observedKeys, "heading", "selection", "testLinks"].map((key) => [key, L.layerGroup()])
+);
+const comparisons = Object.fromEntries(comparisonKeys.map((key) => [key, {
+  photos: dataset[key],
+  observed: new Map(),
+  predictions: new Map(),
+  overlay: L.layerGroup(),
+}]));
 const photoButtons = new Map();
+let activeSplit = dataset.test.length ? "test" : "validation";
 let selected = null;
 
 const basename = (path) => path.split("/").at(-1);
 const coords = (point) => point.map((value) => value.toFixed(6)).join(", ");
 const meters = (value) => `${value.toFixed(1)} m`;
+const degrees = (value) => `${value.toFixed(1)}°`;
 const errorStyle = { weight: 1.5, color: "#5141b4", dashArray: "4 5", opacity: 0.52 };
 
 function details(title, entries) {
@@ -77,6 +86,15 @@ function marker(point, type, pane, title) {
   });
 }
 
+function headingArrow(point, heading, style = "") {
+  const arrow = document.createElement("i");
+  arrow.style.transform = `rotate(${heading}deg)`;
+  const icon = L.divIcon({
+    className: `heading-icon ${style}`, html: arrow, iconSize: [9, 22], iconAnchor: [4.5, 22],
+  });
+  return L.marker(point, { pane: "headings", icon, interactive: false, keyboard: false });
+}
+
 function byPosition(points) {
   const groups = new Map();
   for (const item of points) {
@@ -94,11 +112,8 @@ for (const frames of byPosition(dataset.train)) {
   for (const frame of frames) {
     const name = basename(frame.image);
     if (frame.heading !== null) {
-      fields.push([frames.length === 1 ? "Heading" : name, `${frame.heading.toFixed(1)}° true`]);
-      const arrow = document.createElement("i");
-      arrow.style.transform = `rotate(${frame.heading}deg)`;
-      const icon = L.divIcon({ className: "heading-icon", html: arrow, iconSize: [9, 22], iconAnchor: [4.5, 22] });
-      L.marker(point, { pane: "headings", icon, interactive: false, keyboard: false }).addTo(layers.heading);
+      fields.push([frames.length === 1 ? "Heading" : name, `${degrees(frame.heading)} true`]);
+      headingArrow(point, frame.heading).addTo(layers.heading);
     } else if (frames.length > 1) {
       fields.push([name, "—"]);
     }
@@ -106,103 +121,191 @@ for (const frames of byPosition(dataset.train)) {
   marker(point, "train", "points", title).bindPopup(details(title, fields)).addTo(layers.train);
 }
 
-function observePhoto(photos) {
-  const photo = photos[0];
-  const title = photos.length === 1 ? basename(photo.image) : `${photos.length} test photos`;
-  const fields = [["GPS", coords(photo.point)]];
-  if (photos.length > 1) fields.push(["Photos", photos.map((item) => basename(item.image)).join(", ")]);
-  return marker(photo.point, "test", "photos", title)
-    .bindPopup(details(title, fields))
-    .addTo(layers.test);
+for (const images of byPosition(dataset.excluded)) {
+  const {point, reason, detail} = images[0];
+  const title = images.length === 1 ? basename(images[0].image) : `${images.length} excluded images`;
+  const fields = [["GPS", coords(point)], ["Reason", reason.replaceAll("_", " ")], ["Review", detail]];
+  marker(point, "excluded", "photos", title).bindPopup(details(title, fields)).addTo(layers.excluded);
 }
 
-for (const photos of byPosition(dataset.test)) {
-  const pin = observePhoto(photos);
-  for (const photo of photos) testMarkers.set(photo.image, pin);
-}
-
-for (const photo of dataset.test) {
-  const name = basename(photo.image);
-  if (photo.prediction) {
-    const pin = marker(photo.prediction, "predictions", "predictions", `Prediction for ${name}`)
-      .bindPopup(details(name, [
-        ["Predicted", coords(photo.prediction)], ["GPS", coords(photo.point)], ["Error", meters(photo.error)],
-      ]))
-      .addTo(layers.predictions);
-    pin.on("click", () => select(photo.image));
-    predictionMarkers.set(photo.image, pin);
-    const line = L.polyline([photo.point, photo.prediction], {
-      ...errorStyle, pane: "links", interactive: false,
-    }).addTo(layers.links);
-    links.set(photo.image, line);
+function observedPopup(split, photos) {
+  const { point, heading } = photos[0];
+  const title = photos.length === 1 ? basename(photos[0].image) : `${photos.length} ${split} images`;
+  const fields = [["GPS", coords(point)]];
+  if (photos.length === 1 && heading != null) fields.push(["Measured heading", degrees(heading)]);
+  const popup = details(title, fields);
+  const list = document.createElement("ul");
+  list.className = "popup-images";
+  for (const photo of photos) {
+    const row = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = photos.length === 1 ? "Inspect image" : basename(photo.image);
+    button.addEventListener("click", () => focusPhoto(split, photo));
+    row.append(button);
+    list.append(row);
   }
+  popup.append(list);
+  return popup;
+}
 
-  const row = document.createElement("li");
-  const button = document.createElement("button");
-  button.type = "button";
-  button.setAttribute("aria-pressed", "false");
-  const filename = document.createElement("span");
-  filename.className = "photo-name";
-  filename.textContent = name;
-  const error = document.createElement("span");
-  error.className = "photo-error";
-  error.textContent = photo.prediction ? meters(photo.error) : "—";
-  button.append(filename, error);
-  button.addEventListener("click", () => focusPhoto(photo));
-  row.append(button);
-  byId("photo-list").append(row);
-  photoButtons.set(photo.image, button);
+function predictionPopup(photo) {
+  const fields = [
+    ["Measured GPS", coords(photo.point)], ["Predicted GPS", coords(photo.prediction)],
+    ["Location error", meters(photo.error)],
+  ];
+  if (photo.predicted_heading != null) {
+    fields.push(
+      ["Measured heading", `${degrees(photo.heading)} true`],
+      ["Predicted heading", `${degrees(photo.predicted_heading)} true`],
+      ["Heading error", degrees(photo.heading_error)]
+    );
+  }
+  return details(basename(photo.image), fields);
+}
+
+for (const [split, group] of Object.entries(comparisons)) {
+  for (const photos of byPosition(group.photos)) {
+    const { point, image } = photos[0];
+    const pin = marker(point, split, "photos", basename(image))
+      .bindPopup(observedPopup(split, photos))
+      .addTo(layers[split]);
+    for (const photo of photos) group.observed.set(photo.image, pin);
+  }
+  for (const photo of group.photos) {
+    if (!photo.prediction) continue;
+    const type = split === "validation" ? "predictions quiet" : "predictions";
+    const pin = marker(photo.prediction, type, "predictions", `Prediction for ${basename(photo.image)}`)
+      .bindPopup(predictionPopup(photo))
+      .addTo(group.overlay);
+    pin.on("click", () => {
+      selected = photo;
+      updateSelection();
+    });
+    group.predictions.set(photo.image, pin);
+    if (split === "test") {
+      L.polyline([photo.point, photo.prediction], {
+        ...errorStyle, pane: "links", interactive: false,
+      }).addTo(layers.testLinks);
+    }
+  }
+}
+
+function renderPhotoList() {
+  const list = byId("photo-list");
+  list.replaceChildren();
+  photoButtons.clear();
+  const photos = comparisons[activeSplit].photos;
+  const sorted = activeSplit === "validation"
+    ? [...photos].sort((a, b) => (b.error ?? -1) - (a.error ?? -1))
+    : photos;
+  for (const photo of sorted) {
+    const row = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.title = photo.image;
+    const label = document.createElement("span");
+    label.className = "photo-label";
+    const filename = document.createElement("span");
+    filename.className = "photo-name";
+    filename.textContent = basename(photo.image);
+    label.append(filename);
+    if (activeSplit === "validation") {
+      const session = document.createElement("span");
+      session.className = "photo-session";
+      session.textContent = photo.image.split("/")[1].replaceAll(/[_-]+(?=\D)/g, " ").trim();
+      label.append(session);
+    }
+    const error = document.createElement("span");
+    error.className = "photo-error";
+    error.textContent = photo.prediction ? meters(photo.error) : "—";
+    button.append(label, error);
+    button.addEventListener("click", () => focusPhoto(activeSplit, photo));
+    row.append(button);
+    list.append(row);
+    photoButtons.set(photo.image, button);
+  }
+  list.scrollTop = 0;
+  byId("no-photos").hidden = photos.length > 0;
+}
+
+function showLayer(layer, visible) {
+  if (visible) layer.addTo(map);
+  else layer.removeFrom(map);
 }
 
 function updateSelection() {
-  for (const pin of new Set(testMarkers.values())) pin.getElement()?.classList.remove("active");
-  for (const [name, pin] of predictionMarkers) {
-    pin.getElement()?.classList.toggle("active", name === selected);
-  }
-  testMarkers.get(selected)?.getElement()?.classList.add("active");
-  for (const [name, button] of photoButtons) button.setAttribute("aria-pressed", String(name === selected));
-  for (const [name, line] of links) {
-    line.setStyle(name === selected ? { weight: 3, opacity: 0.95 } : errorStyle);
-    if (name === selected) line.bringToFront();
-  }
-}
+  const group = comparisons[activeSplit];
+  const name = selected?.image;
+  for (const pin of new Set(group.observed.values())) pin.getElement()?.classList.remove("active");
+  group.observed.get(name)?.getElement()?.classList.add("active");
+  for (const [image, pin] of group.predictions) pin.getElement()?.classList.toggle("active", image === name);
+  for (const [image, button] of photoButtons) button.setAttribute("aria-pressed", String(image === name));
 
-function select(name) {
-  selected = name;
-  updateSelection();
+  const observedVisible = controls[activeSplit].checked;
+  const predictionsVisible = controls.predictions.checked && !controls.predictions.disabled;
+  layers.selection.clearLayers();
+  if (selected?.prediction && observedVisible && predictionsVisible) {
+    L.polyline([selected.point, selected.prediction], {
+      ...errorStyle, weight: 3, opacity: 0.95, pane: "links", interactive: false,
+    }).addTo(layers.selection);
+  }
+  if (selected?.predicted_heading != null) {
+    if (observedVisible) headingArrow(selected.point, selected.heading, "measured").addTo(layers.selection);
+    if (predictionsVisible) headingArrow(selected.prediction, selected.predicted_heading, "predicted").addTo(layers.selection);
+  }
+  byId("pair-key").hidden = !(
+    observedVisible && predictionsVisible && (activeSplit === "test" || selected?.prediction)
+  );
 }
 
 function visiblePoints() {
+  const group = comparisons[activeSplit];
   return [
-    ...(controls.train.checked ? dataset.train.map((frame) => frame.point) : []),
-    ...(controls.test.checked ? dataset.test.map((photo) => photo.point) : []),
-    ...(controls.predictions.checked ? dataset.test.flatMap((photo) => photo.prediction ? [photo.prediction] : []) : []),
+    ...observedKeys.flatMap((key) => controls[key].checked ? dataset[key].map((item) => item.point) : []),
+    ...(controls.predictions.checked ? group.photos.flatMap((photo) => photo.prediction ? [photo.prediction] : []) : []),
   ];
 }
 
 function syncLayers() {
+  for (const key of observedKeys) showLayer(layers[key], controls[key].checked);
   controls.heading.disabled = !controls.train.checked || !layers.heading.getLayers().length;
-  const showLinks = controls.test.checked && controls.predictions.checked && predictionMarkers.size > 0;
-  for (const [key, group] of Object.entries(layers)) {
-    const visible = key === "links" ? showLinks : controls[key].checked && !controls[key].disabled;
-    if (visible) group.addTo(map);
-    else group.removeFrom(map);
+  showLayer(layers.heading, controls.heading.checked && !controls.heading.disabled);
+  const predictionCount = comparisons[activeSplit].predictions.size;
+  controls.predictions.disabled = !predictionCount;
+  byId("predictions-count").textContent = predictionCount;
+  for (const key of comparisonKeys) {
+    showLayer(comparisons[key].overlay, key === activeSplit && controls.predictions.checked && !!predictionCount);
   }
-  byId("pair-key").hidden = !showLinks;
+  showLayer(layers.testLinks, activeSplit === "test" && controls.test.checked && controls.predictions.checked && !!predictionCount);
   byId("fit").disabled = visiblePoints().length === 0;
   byId("map-status").hidden = !byId("fit").disabled;
   updateSelection();
 }
 
-function focusPhoto(photo) {
-  controls.test.checked = true;
-  if (photo.prediction) controls.predictions.checked = true;
+function selectSplit(split) {
+  map.closePopup();
+  // Clear old marker highlights while their layer is still mounted.
+  selected = null;
+  updateSelection();
+  activeSplit = split;
+  for (const key of comparisonKeys) {
+    byId(`split-${key}`).setAttribute("aria-pressed", String(key === split));
+  }
+  renderPhotoList();
   syncLayers();
-  select(photo.image);
-  const pins = photo.prediction ? [photo.point, photo.prediction] : [photo.point];
-  map.fitBounds(L.latLngBounds(pins), { padding: [70, 85], maxZoom: 19, animate: false });
-  if (photo.prediction) predictionMarkers.get(photo.image).openPopup();
-  else testMarkers.get(photo.image).openPopup();
+}
+
+function focusPhoto(split, photo) {
+  if (split !== activeSplit) selectSplit(split);
+  controls[split].checked = true;
+  selected = photo;
+  syncLayers();
+  const showPrediction = controls.predictions.checked && photo.prediction;
+  const pins = showPrediction ? [photo.point, photo.prediction] : [photo.point];
+  map.fitBounds(L.latLngBounds(pins), { padding: [65, 80], maxZoom: 19, animate: false });
+  const group = comparisons[split];
+  (showPrediction ? group.predictions : group.observed).get(photo.image).openPopup();
 }
 
 function fitPoints() {
@@ -210,13 +313,16 @@ function fitPoints() {
   if (points.length) map.fitBounds(L.latLngBounds(points), { padding: [60, 65], maxZoom: 19, animate: false });
 }
 
-byId("train-count").textContent = dataset.train.length;
-byId("test-count").textContent = dataset.test.length;
-byId("predictions-count").textContent = predictionMarkers.size;
-byId("no-photos").hidden = dataset.test.length > 0;
-for (const key of ["train", "test", "predictions"]) {
-  controls[key].disabled = layers[key].getLayers().length === 0;
+for (const key of observedKeys) {
+  byId(`${key}-count`).textContent = dataset[key].length;
+  controls[key].disabled = dataset[key].length === 0;
   if (controls[key].disabled) controls[key].checked = false;
+}
+byId("validation-layer").hidden = !dataset.validation.length;
+byId("excluded-layer").hidden = !dataset.excluded.length;
+byId("split-switch").hidden = comparisonKeys.filter((key) => dataset[key].length).length < 2;
+for (const key of comparisonKeys) {
+  byId(`split-${key}`).addEventListener("click", () => selectSplit(key));
 }
 for (const input of Object.values(controls)) input.addEventListener("change", syncLayers);
 byId("fit").addEventListener("click", fitPoints);
@@ -224,5 +330,12 @@ map.on("zoomend", () => {
   if (map.getZoom() >= 17.5) labels.addTo(map);
   else labels.removeFrom(map);
 });
-syncLayers();
+layers.selection.addTo(map);
+selectSplit(activeSplit);
 fitPoints();
+if (dataset.bounds) {
+  const {south, west, north, east} = dataset.bounds;
+  L.rectangle([[south, west], [north, east]], {
+    color: "#526b64", weight: 1.5, dashArray: "6 5", interactive: false, fill: false,
+  }).addTo(map);
+}

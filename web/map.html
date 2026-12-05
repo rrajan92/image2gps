@@ -17,14 +17,20 @@
       <fieldset class="layers">
         <legend>Map layers</legend>
         <label><input type="checkbox" id="train" checked><i class="symbol train" aria-hidden="true"></i><span>Training images</span><output id="train-count"></output></label>
+        <label id="validation-layer"><input type="checkbox" id="validation" checked><i class="symbol validation" aria-hidden="true"></i><span>Validation images</span><output id="validation-count"></output></label>
         <label><input type="checkbox" id="test" checked><i class="symbol test" aria-hidden="true"></i><span>Test photos</span><output id="test-count"></output></label>
         <label><input type="checkbox" id="predictions" checked><i class="symbol predictions" aria-hidden="true"></i><span>Model predictions</span><output id="predictions-count"></output></label>
+        <label id="excluded-layer" hidden><input type="checkbox" id="excluded" checked><i class="symbol excluded" aria-hidden="true">×</i><span>Excluded images</span><output id="excluded-count"></output></label>
         <label class="heading-control"><input type="checkbox" id="heading"><i class="symbol arrow" aria-hidden="true">↑</i><span>Training headings</span></label>
       </fieldset>
       <section class="comparison" aria-labelledby="comparison-title">
-        <header><h2 id="comparison-title">Test photos</h2><span>GPS error</span></header>
-        <ul id="photo-list"></ul>
-        <p id="no-photos" hidden>No test photos in this export.</p>
+        <header><h2 id="comparison-title">Compare predictions</h2><span>GPS error</span></header>
+        <div class="split-switch" id="split-switch" role="group" aria-label="Prediction split">
+          <button id="split-test" type="button" aria-pressed="true">Test</button>
+          <button id="split-validation" type="button" aria-pressed="false">Validation</button>
+        </div>
+        <ul id="photo-list" aria-label="Images by prediction split"></ul>
+        <p id="no-photos" hidden>No images in this split.</p>
       </section>
     </aside>
     <section class="map-panel" aria-label="Interactive dataset map">

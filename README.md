@@ -6,7 +6,7 @@ From the project root, run the exporter with Python 3.8+ and Swift on macOS. Swi
 python3 scripts/prepare_dataset.py
 ```
 
-The exporter reads SensorLogger recordings at `data/train/<recording>/` and the labeled photos listed in `data/test/metadata.csv`. It writes the images and manifests into `data/processed/`. For another export, pass a new directory with `--output`. Use `--fps` to change the default sampling rate of one frame per second.
+The exporter reads SensorLogger recordings at `data/train/<recording>/`, labeled photo attempts at `data/train/<session>/<point-id>/attempt_*/`, and the test photos listed in `data/test/metadata.csv`. It writes the images and manifests into `data/processed/`. For another export, pass a new directory with `--output`. Use `--fps` to change the default sampling rate of one frame per second.
 
 ## Alignment and heading
 
@@ -16,6 +16,12 @@ The current recording uses native iOS orientation values. The exporter interpola
 
 GPS coordinates are interpolated from `Location.csv` on the same clock. Frames require valid bracketing sensor samples or a sample at the exact timestamp. The defaults allow up to 3 seconds between GPS fixes and 0.25 seconds between orientation samples. Change these with `--max-gps-gap` and `--max-orientation-gap`. Near-vertical camera poses are skipped because their horizontal heading is poorly defined. The exporter reports skipped frames for each video.
 
+### Photo attempts
+
+For each attempt, the exporter matches JPEGs to `measurements.csv` by `image_basename`. It uses the supplied latitude, longitude, and `heading_true_deg`, and converts the timezone-aware photo, location, and heading timestamps to epoch nanoseconds. These timestamps retain the timing of each measurement. The supplied labels may precede the photo and use the location fix collected for the attempt.
+
+Attempts without a CSV and rows without a matching image are reported and skipped. The photos are hard-linked on the same filesystem to avoid duplicating their storage, with copying used across filesystems. This format can be processed without Swift when no video recordings are present.
+
 ## Model inputs and targets
 
 | Manifest | Targets |
@@ -23,7 +29,7 @@ GPS coordinates are interpolated from `Location.csv` on the same clock. Frames r
 | `data/processed/train.csv` | `latitude, longitude` for the location head and `heading_sin, heading_cos` for the heading head. `heading_deg` is available for inspection. |
 | `data/processed/test.csv` | `latitude, longitude` for location-only evaluation. |
 
-Resolve the `image` column relative to the manifest directory and load image pixels as inputs. The test photos retain their original metadata. For a two-head model, evaluate only the location head on the test split. Decode a heading vector with `degrees(atan2(heading_sin, heading_cos)) % 360`. The `recording` column can be used for grouped validation once you have multiple recordings. Adjacent frames from a video are highly correlated.
+Resolve the `image` column relative to the manifest directory and load image pixels as inputs. The test photos retain their original metadata. For a two-head model, evaluate only the location head on the test split. Decode a heading vector with `degrees(atan2(heading_sin, heading_cos)) % 360`. The `recording` field identifies the source capture, and `split_group` identifies the unit held together for validation.
 
 ## Train the PyTorch model
 
@@ -39,7 +45,7 @@ The first run downloads the ImageNet weights. Training defaults to 20 epochs on 
 
 The model predicts local east and north offsets. The origin and shared meter scale are fitted from the training fold alone, and the loss uses Smooth L1 on the scaled coordinates. The heading head learns the sine and cosine of true-north bearing with mean squared error. Validation reports geographic error in meters and shortest angular error in degrees.
 
-With one recording, the final 20% of frames are held out for validation and the five seconds before the holdout are excluded from training. With multiple recordings, entire recordings are held out together. The checkpoint is selected using the combined validation loss. The original test split is evaluated with the location head after checkpoint selection.
+With one video recording, the final 20% of frames are held out for validation and the five seconds before the holdout are excluded from training. For mixed data, validation holds out entire groups. A photo point ID groups every direction and repeat attempt across collection sessions. Each SensorLogger recording is its own group. The checkpoint is selected using the combined validation loss. The original test split is evaluated with the location head after checkpoint selection.
 
 The output directory defaults to `runs/image2gps/`. It contains `checkpoint.pt` with the learned weights and GPS transform, `metrics.json` with the training history and evaluation metrics, and `test_predictions.csv` with predicted latitude, longitude, and error in meters. Metrics include a baseline that predicts the training GPS origin for every photo. Use a fresh `--output` for another run.
 
@@ -48,3 +54,15 @@ The output directory defaults to `runs/image2gps/`. It contains `checkpoint.pt` 
   --evaluate runs/image2gps/checkpoint.pt \
   --output runs/location-eval
 ```
+
+## View the dataset map
+
+Generate the map and serve it at [localhost:8765](http://localhost:8765/).
+
+```sh
+python3 scripts/render_map.py --serve
+```
+
+Toggle training frames, test photos, training headings, and model predictions individually. Select a test photo to inspect its measured and predicted locations and error in meters. Dashed lines connect each prediction to its measured location.
+
+The map uses `data/processed/` and the default run's `test_predictions.csv` when available. Use `--data-dir` or `--predictions` to map a different export or run. Without `--serve`, the script writes a standalone `data/dataset-map.html` file. The included Penn campus basemap works offline. [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)

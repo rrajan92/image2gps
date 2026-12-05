@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dataset map · image2gps</title>
+  <style>$leaflet_css</style>
+  <style>$style</style>
+</head>
+<body>
+  <main class="workspace">
+    <aside class="sidebar" aria-label="Dataset map controls">
+      <header class="sidebar-header">
+        <div class="brand"><span class="brand-mark" aria-hidden="true"></span>image2gps</div>
+        <h1>Dataset map</h1>
+      </header>
+      <fieldset class="layers">
+        <legend>Map layers</legend>
+        <label><input type="checkbox" id="train" checked><i class="symbol train" aria-hidden="true"></i><span>Training images</span><output id="train-count"></output></label>
+        <label><input type="checkbox" id="test" checked><i class="symbol test" aria-hidden="true"></i><span>Test photos</span><output id="test-count"></output></label>
+        <label><input type="checkbox" id="predictions" checked><i class="symbol predictions" aria-hidden="true"></i><span>Model predictions</span><output id="predictions-count"></output></label>
+        <label class="heading-control"><input type="checkbox" id="heading"><i class="symbol arrow" aria-hidden="true">↑</i><span>Training headings</span></label>
+      </fieldset>
+      <section class="comparison" aria-labelledby="comparison-title">
+        <header><h2 id="comparison-title">Test photos</h2><span>GPS error</span></header>
+        <ul id="photo-list"></ul>
+        <p id="no-photos" hidden>No test photos in this export.</p>
+      </section>
+    </aside>
+    <section class="map-panel" aria-label="Interactive dataset map">
+      <div id="map" aria-label="Map of measured and predicted GPS points"></div>
+      <div class="map-actions">
+        <span class="north" aria-label="North is up">N ↑</span>
+        <button id="fit" type="button">Fit points</button>
+      </div>
+      <div id="pair-key" class="pair-key"><i aria-hidden="true"></i> GPS to prediction</div>
+      <p id="map-status" class="map-status" role="status" hidden>No point layers are visible.</p>
+    </section>
+  </main>
+  <script type="application/json" id="dataset">$dataset</script>
+  <script type="application/json" id="basemap">$basemap</script>
+  <!-- $leaflet_license -->
+  <script>$leaflet_js
+  </script>
+  <script>$script</script>
+</body>
+</html>

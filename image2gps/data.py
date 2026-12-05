@@ -24,6 +24,7 @@ class Sample:
     heading: tuple[float, float] | None = None
     recording: str = ""
     timestamp_ns: int = 0
+    split_group: str = ""
 
 
 def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
@@ -52,7 +53,7 @@ def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
                         raise ValueError("invalid heading, recording ID, or timestamp")
                     samples.append(Sample(
                         path.parent / relative, name, gps, (sine / norm, cosine / norm),
-                        recording, timestamp,
+                        recording, timestamp, row.get("split_group") or recording,
                     ))
                 else:
                     samples.append(Sample(path.parent / relative, name, gps))
@@ -66,13 +67,15 @@ def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
 
 
 def split_training(samples: list[Sample], fraction: float, gap_seconds: float, seed: int):
-    recordings = sorted({sample.recording for sample in samples})
-    if len(recordings) > 1:
-        random.Random(seed).shuffle(recordings)
-        count = min(len(recordings) - 1, math.ceil(len(recordings) * fraction))
-        held_out = set(recordings[:count])
-        training = [sample for sample in samples if sample.recording not in held_out]
-        validation = [sample for sample in samples if sample.recording in held_out]
+    groups = {}
+    for sample in samples:
+        groups.setdefault(sample.split_group or sample.recording, []).append(sample)
+    if len(groups) > 1:
+        group_ids = sorted(groups)
+        random.Random(seed).shuffle(group_ids)
+        count = min(len(group_ids) - 1, math.ceil(len(group_ids) * fraction))
+        validation = [sample for key in group_ids[:count] for sample in groups[key]]
+        training = [sample for key in group_ids[count:] for sample in groups[key]]
     else:
         ordered = sorted(samples, key=lambda sample: sample.timestamp_ns)
         count = math.ceil(len(ordered) * fraction)

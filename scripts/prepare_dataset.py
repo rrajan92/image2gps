@@ -1,10 +1,14 @@
-"""Export aligned SensorLogger image labels and a location-only test manifest."""
+"""Export labels from SensorLogger videos and photo attempts, plus location-only test data."""
 
 import argparse
 from bisect import bisect_left
 import csv
+from datetime import datetime, timezone
+import errno
 from io import StringIO
+from itertools import chain
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,9 +20,16 @@ NS_PER_SECOND = 1_000_000_000
 LOCATION_FIELDS = ("image", "latitude", "longitude")
 TRAIN_FIELDS = LOCATION_FIELDS + (
     "heading_deg", "heading_sin", "heading_cos", "recording",
-    "timestamp_ns", "video_pts_ns", "timestamp_source",
+    "timestamp_ns", "video_pts_ns", "timestamp_source", "split_group",
+    "location_timestamp_ns", "heading_timestamp_ns", "horizontal_accuracy_m", "location_source",
 )
 EXTRACTOR = Path(__file__).with_name("extract_frames.swift")
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+ATTEMPT_COLUMNS = {
+    "image_basename", "latitude", "longitude", "heading_true_deg", "photo_timestamp",
+    "location_timestamp", "heading_timestamp", "horizontal_accuracy_m", "location_source",
+}
+PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
 
 def read_csv(path):
@@ -157,20 +168,121 @@ def export_recording(recording, videos, output, args, module_cache):
                 continue
             kept += 1
             latitude, longitude = coordinates
-            radians = math.radians(heading)
             yield {
                 **frame,
                 "image": image.as_posix(),
                 "latitude": latitude,
                 "longitude": longitude,
-                "heading_deg": heading,
-                "heading_sin": math.sin(radians),
-                "heading_cos": math.cos(radians),
+                **heading_target(heading),
                 "recording": recording.name,
+                "split_group": recording.name,
             }
         print(f"{recording.name}/{video.name}: {kept} labeled frames, {skipped} skipped")
         if not kept:
             raise ValueError(f"{video}: no frames have both usable GPS and heading")
+
+
+def heading_target(degrees):
+    radians = math.radians(degrees)
+    return {"heading_deg": degrees, "heading_sin": math.sin(radians), "heading_cos": math.cos(radians)}
+
+
+def timestamp_ns(value):
+    # Python 3.8 accepts offsets with fromisoformat but does not support a bare Z.
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    if parsed.utcoffset() is None:
+        raise ValueError(f"Expected a timezone in timestamp {value!r}")
+    delta = parsed - EPOCH
+    return (delta.days * 86400 + delta.seconds) * NS_PER_SECOND + delta.microseconds * 1000
+
+
+def link_photo(source, destination):
+    try:
+        os.link(source, destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        shutil.copyfile(source, destination)
+
+
+def export_attempts(attempts, train_dir, output):
+    total = missing_csv = missing_photo = unlabeled = 0
+    for attempt in attempts:
+        metadata = attempt / "measurements.csv"
+        if not metadata.is_file():
+            print(f"Skipping {attempt.relative_to(train_dir)}: missing measurements.csv", file=sys.stderr)
+            missing_csv += 1
+            continue
+
+        relative = attempt.relative_to(train_dir)
+        images = {}
+        for image in sorted(attempt.iterdir()):
+            if image.is_file() and image.suffix.lower() in PHOTO_SUFFIXES:
+                if image.stem in images:
+                    raise ValueError(f"{attempt}: more than one image with basename {image.stem!r}")
+                images[image.stem] = image
+        seen = set()
+        with metadata.open(encoding="utf-8-sig", newline="") as source:
+            reader = csv.DictReader(source)
+            missing = ATTEMPT_COLUMNS.difference(reader.fieldnames or ())
+            if missing:
+                raise ValueError(f"{metadata}: missing columns {', '.join(sorted(missing))}")
+            for row in reader:
+                try:
+                    basename = row["image_basename"].strip()
+                    if not basename or basename in seen:
+                        raise ValueError(f"empty or duplicate image_basename {basename!r}")
+                    seen.add(basename)
+                    if basename not in images:
+                        print(f"Skipping {relative}/{basename}: image missing", file=sys.stderr)
+                        missing_photo += 1
+                        continue
+                    latitude, longitude = location(row["latitude"], row["longitude"])
+                    heading = float(row["heading_true_deg"])
+                    if not 0 <= heading <= 360:
+                        raise ValueError(f"invalid true heading {heading}")
+                    photo_time = timestamp_ns(row["photo_timestamp"])
+                    gps_time = timestamp_ns(row["location_timestamp"])
+                    heading_time = timestamp_ns(row["heading_timestamp"])
+                    accuracy = row["horizontal_accuracy_m"].strip()
+                    if accuracy and accuracy.lower() != "unknown":
+                        accuracy = float(accuracy)
+                        if not math.isfinite(accuracy) or accuracy < 0:
+                            raise ValueError(f"invalid horizontal accuracy {accuracy}")
+                    else:
+                        accuracy = ""
+                except (AttributeError, TypeError, ValueError) as error:
+                    raise ValueError(f"{metadata}:{reader.line_num}: {error}") from error
+
+                original = images[basename]
+                image = Path("train") / relative / original.name
+                destination = output / image
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                link_photo(original, destination)
+                total += 1
+                yield {
+                    "image": image.as_posix(),
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    **heading_target(heading % 360),
+                    "recording": relative.as_posix(),
+                    "split_group": f"site/{relative.parent.name}" if len(relative.parts) >= 3 else relative.as_posix(),
+                    "timestamp_ns": photo_time,
+                    "timestamp_source": "measurements.csv",
+                    "location_timestamp_ns": gps_time,
+                    "heading_timestamp_ns": heading_time,
+                    "horizontal_accuracy_m": accuracy,
+                    "location_source": row["location_source"],
+                }
+        extra = sorted(images.keys() - seen)
+        if extra:
+            print(f"Skipping unlabeled images in {relative}: {', '.join(extra)}", file=sys.stderr)
+            unlabeled += len(extra)
+    if attempts:
+        print(
+            f"Photo attempts: {total} labeled photos, {missing_csv} folders without CSVs, "
+            f"{missing_photo} missing photos, {unlabeled} unlabeled photos in CSV-backed folders"
+        )
 
 
 def export_test(test_dir, output):
@@ -209,16 +321,17 @@ def main():
     args = parser.parse_args()
 
     try:
-        if sys.platform != "darwin" or shutil.which("swift") is None:
-            raise ValueError("Frame extraction requires macOS and Swift (Xcode Command Line Tools)")
         output = args.output.resolve()
         if output.exists():
             raise ValueError(f"Output already exists: {output}. Choose a new --output directory.")
         videos_by_recording = {}
         for video in sorted(args.train_dir.glob("*/Camera/*.mp4")):
             videos_by_recording.setdefault(video.parent.parent, []).append(video)
-        if not videos_by_recording:
-            raise ValueError(f"No recordings matching */Camera/*.mp4 in {args.train_dir}")
+        attempts = sorted(path for path in args.train_dir.rglob("attempt_*") if path.is_dir())
+        if not videos_by_recording and not attempts:
+            raise ValueError(f"No SensorLogger videos or photo attempt folders in {args.train_dir}")
+        if videos_by_recording and (sys.platform != "darwin" or shutil.which("swift") is None):
+            raise ValueError("Video frame extraction requires macOS and Swift (Xcode Command Line Tools)")
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".image2gps-", dir=output.parent) as temp:
@@ -226,12 +339,16 @@ def main():
             staged = work / "dataset"
             staged.mkdir()
             write_csv(staged / "test.csv", LOCATION_FIELDS, export_test(args.test_dir, staged))
-            train_rows = (
+            video_rows = (
                 row
                 for recording, videos in videos_by_recording.items()
                 for row in export_recording(recording, videos, staged, args, work / "swift-cache")
             )
-            write_csv(staged / "train.csv", TRAIN_FIELDS, train_rows)
+            train_rows = chain(video_rows, export_attempts(attempts, args.train_dir, staged))
+            first = next(train_rows, None)
+            if first is None:
+                raise ValueError("No training images with both GPS and heading")
+            write_csv(staged / "train.csv", TRAIN_FIELDS, chain((first,), train_rows))
             staged.rename(output)
         print(f"Dataset written to {output}")
     except (OSError, ValueError, KeyError) as error:

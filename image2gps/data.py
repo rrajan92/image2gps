@@ -1,0 +1,177 @@
+"""Manifest datasets, image preprocessing, and local GPS coordinates."""
+
+import csv
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import random
+
+from PIL import Image, ImageOps
+import torch
+from torch.utils.data import Dataset
+from torchvision import transforms
+from torchvision.models import ResNet18_Weights
+
+
+EARTH_RADIUS_M = 6_371_008.8
+
+
+@dataclass(frozen=True)
+class Sample:
+    image: Path
+    name: str
+    gps: tuple[float, float]
+    heading: tuple[float, float] | None = None
+    recording: str = ""
+    timestamp_ns: int = 0
+
+
+def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
+    samples = []
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        required = {"image", "latitude", "longitude"}
+        if require_heading:
+            required.update(("heading_sin", "heading_cos", "recording", "timestamp_ns"))
+        if missing := required.difference(reader.fieldnames or ()):
+            raise ValueError(f"{path}: missing columns {', '.join(sorted(missing))}")
+        for row in reader:
+            try:
+                name = row["image"]
+                relative = Path(name)
+                if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                    raise ValueError(f"invalid relative image path {name!r}")
+                gps = float(row["latitude"]), float(row["longitude"])
+                if not (-90 <= gps[0] <= 90 and -180 <= gps[1] <= 180):
+                    raise ValueError("invalid latitude or longitude")
+                if require_heading:
+                    sine, cosine = float(row["heading_sin"]), float(row["heading_cos"])
+                    norm = math.hypot(sine, cosine)
+                    recording, timestamp = row["recording"], int(row["timestamp_ns"])
+                    if not math.isfinite(norm) or norm < 1e-6 or not recording or timestamp <= 0:
+                        raise ValueError("invalid heading, recording ID, or timestamp")
+                    samples.append(Sample(
+                        path.parent / relative, name, gps, (sine / norm, cosine / norm),
+                        recording, timestamp,
+                    ))
+                else:
+                    samples.append(Sample(path.parent / relative, name, gps))
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"{path}:{reader.line_num}: {error}") from error
+    if not samples:
+        raise ValueError(f"{path}: manifest is empty")
+    if len({sample.image for sample in samples}) != len(samples):
+        raise ValueError(f"{path}: duplicate image paths")
+    return samples
+
+
+def split_training(samples: list[Sample], fraction: float, gap_seconds: float, seed: int):
+    recordings = sorted({sample.recording for sample in samples})
+    if len(recordings) > 1:
+        random.Random(seed).shuffle(recordings)
+        count = min(len(recordings) - 1, math.ceil(len(recordings) * fraction))
+        held_out = set(recordings[:count])
+        training = [sample for sample in samples if sample.recording not in held_out]
+        validation = [sample for sample in samples if sample.recording in held_out]
+    else:
+        ordered = sorted(samples, key=lambda sample: sample.timestamp_ns)
+        count = math.ceil(len(ordered) * fraction)
+        validation = ordered[-count:]
+        cutoff = validation[0].timestamp_ns - round(gap_seconds * 1_000_000_000)
+        training = [sample for sample in ordered[:-count] if sample.timestamp_ns < cutoff]
+    if not training or not validation:
+        raise ValueError("The validation split leaves no training samples. Reduce the validation gap or fraction.")
+    return training, validation
+
+
+def wrap_longitude(degrees: float) -> float:
+    return (degrees + 180) % 360 - 180
+
+
+@dataclass(frozen=True)
+class GPSFrame:
+    latitude: float
+    longitude: float
+    scale_m: float
+
+    @classmethod
+    def fit(cls, training: list[Sample]):
+        latitude = math.fsum(sample.gps[0] for sample in training) / len(training)
+        angles = [math.radians(sample.gps[1]) for sample in training]
+        longitude = math.degrees(math.atan2(
+            math.fsum(map(math.sin, angles)), math.fsum(map(math.cos, angles))
+        ))
+        if abs(latitude) > 89.9:
+            raise ValueError("The local GPS projection requires a training origin away from the poles")
+        origin = cls(latitude, longitude, 1.0)
+        squared_m = math.fsum(
+            east * east + north * north for east, north in (origin.encode(s.gps) for s in training)
+        )
+        return cls(latitude, longitude, max(1.0, math.sqrt(squared_m / (2 * len(training)))))
+
+    def encode(self, gps: tuple[float, float]) -> tuple[float, float]:
+        latitude, longitude = gps
+        north = EARTH_RADIUS_M * math.radians(latitude - self.latitude)
+        east = EARTH_RADIUS_M * math.radians(wrap_longitude(longitude - self.longitude))
+        east *= math.cos(math.radians(self.latitude))
+        return east / self.scale_m, north / self.scale_m
+
+    def decode(self, position: tuple[float, float]) -> tuple[float, float]:
+        east, north = position
+        latitude = self.latitude + math.degrees(north * self.scale_m / EARTH_RADIUS_M)
+        east_radius = EARTH_RADIUS_M * math.cos(math.radians(self.latitude))
+        longitude = self.longitude + math.degrees(east * self.scale_m / east_radius)
+        return max(-90.0, min(90.0, latitude)), wrap_longitude(longitude)
+
+
+def distance_m(gps_a: tuple[float, float], gps_b: tuple[float, float]) -> float:
+    lat_a, lon_a = gps_a
+    lat_b, lon_b = gps_b
+    lat_delta = math.radians(lat_b - lat_a)
+    lon_delta = math.radians(wrap_longitude(lon_b - lon_a))
+    haversine = math.sin(lat_delta / 2) ** 2 + (
+        math.cos(math.radians(lat_a)) * math.cos(math.radians(lat_b)) * math.sin(lon_delta / 2) ** 2
+    )
+    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(min(1.0, max(0.0, haversine))))
+
+
+class ImageTransform:
+    def __init__(self, *, augment: bool):
+        config = ResNet18_Weights.DEFAULT.transforms()
+        self.size = tuple(config.crop_size * 2)
+        self.padding = tuple(round(channel * 255) for channel in config.mean)
+        self.jitter = transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.15) if augment else None
+        self.to_tensor = transforms.Compose([
+            transforms.ToTensor(),
+            transforms.Normalize(mean=config.mean, std=config.std),
+        ])
+
+    def __call__(self, image: Image.Image) -> torch.Tensor:
+        if self.jitter is not None:
+            image = self.jitter(image)
+        image = ImageOps.pad(image, self.size, method=Image.Resampling.BILINEAR, color=self.padding)
+        return self.to_tensor(image)
+
+
+class ImageGPSDataset(Dataset):
+    def __init__(self, samples: list[Sample], gps_frame: GPSFrame, *, augment: bool = False):
+        self.samples = samples
+        self.transform = ImageTransform(augment=augment)
+        self.positions = torch.tensor([gps_frame.encode(s.gps) for s in samples], dtype=torch.float32)
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, index):
+        sample = self.samples[index]
+        with Image.open(sample.image) as source:
+            image = self.transform(ImageOps.exif_transpose(source).convert("RGB"))
+        item = {
+            "image": image,
+            "name": sample.name,
+            "position": self.positions[index],
+            "gps": torch.tensor(sample.gps, dtype=torch.float64),
+        }
+        if sample.heading is not None:
+            item["heading"] = torch.tensor(sample.heading, dtype=torch.float32)
+        return item

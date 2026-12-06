@@ -44,15 +44,26 @@ class ImageGPSModel(nn.Module):
 
 
 DINO_POOLING = ("quadrants", "gem", "gem-strips", "gem-strips-spatial")
+DINO_GPS_CORRECTIONS = ("none", "yaw", "strips", "strips-yaw", "strips-film", "fusion", "fusion-film")
 
 
 class Dinov2ImageGPSModel(nn.Module):
-    def __init__(self, *, config=None, pooling="quadrants", contiguous_pooling=True):
+    def __init__(self, *, config=None, pooling="quadrants", contiguous_pooling=True,
+                 shared_residual=False, gps_correction="none", zone_grid=None):
         super().__init__()
         if pooling not in DINO_POOLING:
             raise ValueError(f"Unsupported DINOv2 pooling: {pooling!r}")
+        if gps_correction not in DINO_GPS_CORRECTIONS:
+            raise ValueError(f"Unsupported DINOv2 GPS correction: {gps_correction!r}")
+        if gps_correction.startswith("strips") and pooling not in ("gem-strips", "gem-strips-spatial"):
+            raise ValueError("Strip-based GPS correction requires DINOv2 horizontal strip pooling")
+        if gps_correction.startswith("fusion") and pooling == "quadrants":
+            raise ValueError("Fused GPS correction requires DINOv2 GeM features")
+        if zone_grid is not None and (pooling == "quadrants" or gps_correction != "none"):
+            raise ValueError("Zone prediction requires GeM pooling with no GPS correction")
         self.pooling = pooling
         self.contiguous_pooling = contiguous_pooling
+        self.gps_correction = gps_correction
         try:
             from transformers import Dinov2Config, Dinov2Model
         except ImportError as error:
@@ -77,6 +88,47 @@ class Dinov2ImageGPSModel(nn.Module):
             "location_spatial_weight",
             nn.Parameter(torch.zeros(2, 4 * self.hidden_size)) if pooling == "gem-strips-spatial" else None,
         )
+        self.shared_residual = None
+        if shared_residual:
+            # Start at the shallow model's predictions and preserve its dropout RNG.
+            with torch.random.fork_rng(devices=[]):
+                update = nn.Linear(256, 256)
+            nn.init.zeros_(update.weight)
+            nn.init.zeros_(update.bias)
+            self.shared_residual = nn.Sequential(nn.LayerNorm(256), nn.GELU(), update)
+        if gps_correction == "yaw":
+            self.gps_yaw_gain = nn.Parameter(torch.zeros(256, 2))
+        if gps_correction.startswith("strips"):
+            with torch.random.fork_rng(devices=[]):
+                self.gps_strips = nn.Sequential(
+                    nn.Linear(4 * self.hidden_size, 64), nn.LayerNorm(64), nn.GELU(),
+                )
+                self.gps_update = nn.Sequential(nn.Linear(64 + 2, 128), nn.GELU(), nn.Linear(128, 2))
+            nn.init.zeros_(self.gps_update[-1].weight)
+            nn.init.zeros_(self.gps_update[-1].bias)
+        if gps_correction == "strips-film":
+            self.gps_film = nn.Parameter(torch.zeros(128, 2))
+        if gps_correction.startswith("fusion"):
+            width = 256 + self.hidden_size
+            with torch.random.fork_rng(devices=[]):
+                self.gps_fusion = nn.Sequential(
+                    nn.Linear(width, 256), nn.LayerNorm(256), nn.GELU(), nn.Linear(256, 2),
+                )
+            nn.init.zeros_(self.gps_fusion[-1].weight)
+            nn.init.zeros_(self.gps_fusion[-1].bias)
+            if gps_correction == "fusion-film":
+                self.gps_film = nn.Parameter(torch.zeros(2 * width, 2))
+        self.zone_grid = zone_grid
+        if zone_grid is not None:
+            cells = torch.tensor(zone_grid["cells"], dtype=torch.long)
+            self.zone_width = zone_grid["width"]
+            self.register_buffer("zone_cells", cells)
+            self.register_buffer("zone_centers", (cells.float() + 0.5) * self.zone_width)
+            width = 256 + self.hidden_size
+            self.zone_classifier = nn.Linear(width, len(cells))
+            self.zone_refiner = nn.Sequential(
+                nn.Linear(width + len(cells), 128), nn.LayerNorm(128), nn.GELU(), nn.Linear(128, 2),
+            )
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -103,16 +155,52 @@ class Dinov2ImageGPSModel(nn.Module):
     def predict_embeddings(self, embeddings, *, include_heading=True):
         spatial_end = 5 * self.hidden_size
         shared = self.shared(embeddings[:, :self.hidden_size])
-        position = self.location(shared)
+        if self.shared_residual is not None:
+            shared = shared + self.shared_residual(shared)
         spatial_features = embeddings[:, self.hidden_size:spatial_end]
+        yaw_conditioned = self.gps_correction in ("yaw", "strips-yaw", "strips-film", "fusion-film")
+        if include_heading or yaw_conditioned:
+            spatial = self.heading_spatial(spatial_features)
+            heading = self.heading(torch.cat((shared, spatial), dim=1))
+        yaw = F.normalize(heading.detach(), dim=1) if yaw_conditioned else None
+        gps_features = shared
+        if self.gps_correction == "yaw":
+            gps_features = shared * (1 + F.linear(yaw, self.gps_yaw_gain))
+        gem = embeddings[:, spatial_end:]
+        fused = None
+        if self.gps_correction.startswith("fusion"):
+            fused = torch.cat((gps_features, gem), dim=1)
+            if self.gps_correction == "fusion-film":
+                gain, shift = F.linear(yaw, self.gps_film).chunk(2, dim=1)
+                fused = fused * (1 + gain) + shift
+            gps_features, gem = fused.split((gps_features.size(1), gem.size(1)), dim=1)
+        position = self.location(gps_features)
         if self.location_spatial_weight is not None:
             position = position + F.linear(spatial_features, self.location_spatial_weight)
         if self.location_gem_weight is not None:
-            position = position + F.linear(embeddings[:, spatial_end:], self.location_gem_weight)
+            position = position + F.linear(gem, self.location_gem_weight)
+        if fused is not None:
+            position = position + self.gps_fusion(fused)
+        if self.gps_correction.startswith("strips"):
+            strips = self.gps_strips(spatial_features)
+            if self.gps_correction == "strips-film":
+                gain, shift = F.linear(yaw, self.gps_film).chunk(2, dim=1)
+                strips = strips * (1 + gain) + shift
+            yaw_input = yaw if self.gps_correction == "strips-yaw" else strips.new_zeros((len(strips), 2))
+            position = position + self.gps_update(torch.cat((strips, yaw_input), dim=1))
         outputs = {"position": position}
+        if self.zone_grid is not None:
+            features = torch.cat((gps_features, gem), dim=1)
+            logits = self.zone_classifier(features)
+            refinement = self.zone_refiner(torch.cat((features, logits.softmax(dim=1)), dim=1))
+            local_offset = torch.tanh(position + refinement) * (self.zone_width / 2)
+            top_zone = logits.argmax(dim=1)
+            outputs.update(
+                position=self.zone_centers[top_zone] + local_offset,
+                zone_logits=logits, zone_offset=local_offset, zone_index=top_zone,
+            )
         if include_heading:
-            spatial = self.heading_spatial(spatial_features)
-            outputs["heading"] = self.heading(torch.cat((shared, spatial), dim=1))
+            outputs["heading"] = heading
         return outputs
 
     def forward(self, images, *, include_heading: bool = True):

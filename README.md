@@ -132,6 +132,58 @@ The DINOv2-S/14 encoder is frozen. Its global token feeds the shared projection 
 
 To compare pooling methods, add `--dino-pooling gem` or `--dino-pooling gem-strips` and use a new output directory for each run. Both options add a location-only GeM residual over the frozen patch features with a fixed exponent of 3. The residual starts at zero and adds 768 trainable weights. The `gem` mode keeps the 2×2 heading quadrants. The `gem-strips` mode averages over height into four ordered columns. Use `--dino-pooling gem-strips-spatial` to also feed those ordered strips into a separate zero-initialized GPS residual. This adds 3,072 trainable weights. New DINOv2 runs use contiguous patch grids for consistent average pooling on CPU and Apple MPS. Older checkpoints retain their original pooling path when reloaded. Heading results from older MPS runs use that earlier path.
 
+### Heading supervision ablation
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python scripts/run_heading_ablation.py \
+  --data-dir data/processed-session-holdout --output runs/heading-ablation
+```
+
+Both runs use the same initialization seed and frozen image embeddings. The trainer selects each checkpoint by mean validation GPS error, then evaluates it on the same test photos. The output contains separate `gps-only` and `gps-plus-heading` run directories. Use `--heading-weight 0` to train GPS-only as a standalone run.
+
+Pass `--heading-weights 0 0.05 0.1 0.25 0.5 1.0` to sweep those weights. The experiment writes `summary.csv` with validation and test results for each run.
+
+Add `--shared-residual` to test a 256-wide residual block between the shared projection and both DINOv2 heads. Its last layer starts at zero, so a matched shallow and residual run start with the same predictions.
+
+The experiment stores train, validation, and test embeddings under `data/.dino-features/`. Use `--feature-cache-dir` to reuse them from a standalone DINOv2 run or pick a different cache location. Each cache entry is keyed by the images, encoder weights, pooling, and feature extraction settings. Labels are read from the current manifests when the cache is reused.
+
+### Opposite-view GPS consistency
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_opposite_view_experiment \
+  --workers 2 --output runs/opposite-view-experiment
+```
+
+The experiment compares GPS-only training, GPS-only training with paired batches, and paired training with a consistency penalty. It matches photos within the same attempt when their headings differ by at least 150° and their GPS labels are within 1 m. Paired batches still use every training image, including videos. The penalty applies Smooth L1 to the difference between the two predicted local offsets, with weight 0.25 by default. The summary reports GPS error and the separation between predicted GPS coordinates for all eligible held-out pairs.
+
+### Grid zone and local GPS offset
+
+Use `--zone-size-m 30` with the shallow DINOv2 GeM model to classify occupied local east/north cells. The offset head takes the visual features and all zone probabilities. During training it learns an offset from the labeled zone center. At inference it adds its bounded offset to the highest-probability zone center. The zone classification loss defaults to weight 0.25, and the heading head is trained normally.
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_zone_experiment \
+  --output runs/zone-experiment --zone-sizes 25 30 40 --workers 2 \
+  --reference-run runs/image2gps-dinov2-opposite-views/gps-only \
+  --heading-reference-run runs/image2gps-dinov2-heading-weight-sweep/heading-0.05
+```
+
+Zone IDs and centers are derived from training labels. The summary reports held-out zone coverage, top-1 zone accuracy, GPS error, and the opposite-view gap. Checkpoint selection uses validation GPS error from the top-zone prediction.
+
+### Predicted yaw as an input to GPS
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_yaw_conditioning \
+  --workers 2 --output runs/yaw-conditioning
+```
+
+Both variants use the same GPS correction network, horizontal strips, and heading loss weight of 0.05. The control supplies two zero inputs to the correction head. The yaw-conditioned run fills them with the model's predicted unit heading vector during both training and inference. The GPS loss leaves the heading output detached from its gradients. Test evaluation requires only images and GPS labels.
+
+For the shallow GPS model with yaw as the only new GPS input, use `--gps-correction yaw` with `--backbone dinov2-small --dino-pooling gem-strips --heading-weight 0.5`. The predicted yaw scales the 256 shared GPS features through a zero-initialized gain, and the GeM contribution follows the existing path.
+
+To compare FiLM with direct yaw concatenation at the same heading weight, pass `--heading-weight 0.5 --corrections strips strips-yaw strips-film` to `scripts.run_yaw_conditioning`. FiLM uses predicted yaw to produce a per-channel gain and shift for the projected strip features. Both start at zero, so the conditioning starts as an identity transform. [FiLM paper](https://arxiv.org/abs/1709.07871)
+
+To test FiLM on the GPS representation itself, pass `--corrections fusion fusion-film` and use `--reference-run` to include the best prior checkpoint on the same validation and test folds. This comparison uses the same learned fusion head for both runs. The FiLM variant modulates the concatenated CLS projection and GeM features before either contributes to GPS.
+
 ## View the dataset map
 
 Generate the map and serve it at [localhost:8765](http://localhost:8765/).

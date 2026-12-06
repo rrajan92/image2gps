@@ -10,10 +10,13 @@ import statistics
 
 import torch
 from torch.nn import functional as F
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader
 
 from .data import GPSFrame, ImageGPSDataset, distance_m, read_manifest, split_training
-from .model import DINO_POOLING, Dinov2ImageGPSModel, ImageGPSModel
+from .features import embedding_loader
+from .model import DINO_GPS_CORRECTIONS, DINO_POOLING, Dinov2ImageGPSModel, ImageGPSModel
+from .pairs import pair_consistency, paired_batches
+from .zones import make_zone_grid, zone_loss, zone_targets
 
 
 def make_loader(samples, gps_frame, args, device, *, training=False):
@@ -29,49 +32,17 @@ def make_loader(samples, gps_frame, args, device, *, training=False):
     )
 
 
-class CachedEmbeddingDataset(Dataset):
-    def __init__(self, targets, views):
-        self.samples = [(target, views[name]) for name, target in targets.items()]
-
-    def __len__(self):
-        return len(self.samples)
-
-    def __getitem__(self, index):
-        target, embeddings = self.samples[index]
-        view = torch.randint(len(embeddings), ()).item() if len(embeddings) > 1 else 0
-        return {**target, "embedding": embeddings[view]}
-
-
-def cache_embeddings(model, loaders, args, device, *, split):
-    targets = {}
-    views = {}
-    model.eval()
-    for index, loader in enumerate(loaders, start=1):
-        for batch in loader:
-            embeddings = model.encode(batch["image"].to(device)).cpu()
-            for sample_index, name in enumerate(batch["name"]):
-                if name not in targets:
-                    targets[name] = {key: value[sample_index] for key, value in batch.items() if key != "image"}
-                    views[name] = []
-                views[name].append(embeddings[sample_index])
-        print(f"Encoded {split} view {index}/{len(loaders)} ({len(loader.dataset)} images)", flush=True)
-
-    training = split == "training"
-    return DataLoader(
-        CachedEmbeddingDataset(targets, views),
-        batch_size=args.batch_size,
-        shuffle=training,
-        generator=torch.Generator().manual_seed(args.seed) if training else None,
-    )
-
-
-def run_epoch(model, loader, gps_frame, device, *, heading_weight, with_heading, optimizer=None):
+def run_epoch(model, loader, gps_frame, device, *, heading_weight, supervised, optimizer=None,
+              pair_weight=0.0, zone_weight=0.25):
     training = optimizer is not None
+    with_heading = supervised and heading_weight > 0
     model.train(training)
     total_loss = 0.0
     predictions = []
     heading_errors = []
     origin_errors = []
+    zone_covered = 0
+    zone_correct = 0
     with torch.set_grad_enabled(training):
         for batch in loader:
             if training:
@@ -80,18 +51,36 @@ def run_epoch(model, loader, gps_frame, device, *, heading_weight, with_heading,
             inputs = batch["embedding" if cached else "image"].to(device, non_blocking=device.type == "cuda")
             predict = model.predict_embeddings if cached else model
             outputs = predict(inputs, include_heading=with_heading)
-            if with_heading:
+            zoned = "zone_logits" in outputs
+            if supervised or zoned:
                 positions = batch["position"].to(device)
-                headings = batch["heading"].to(device)
-                position_loss = F.smooth_l1_loss(outputs["position"], positions)
-                heading_loss = F.mse_loss(outputs["heading"], headings)
-                loss = position_loss + heading_weight * heading_loss
+            if zoned:
+                indices, covered = zone_targets(positions, model.zone_cells, model.zone_width)
+            if supervised:
+                loss = (
+                    zone_loss(model, outputs, positions, indices, covered, zone_weight, training=training)
+                    if zoned else F.smooth_l1_loss(outputs["position"], positions)
+                )
+                if with_heading:
+                    headings = batch["heading"].to(device)
+                    loss = loss + heading_weight * F.mse_loss(outputs["heading"], headings)
+                if pair_weight:
+                    loss = loss + pair_weight * pair_consistency(outputs["position"], batch["pair_indices"])
                 total_loss += loss.detach().item() * len(inputs)
             if training:
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0, error_if_nonfinite=True)
                 optimizer.step()
                 continue
+
+            if zoned:
+                top_zones = outputs["zone_index"]
+                matches = covered & (top_zones == indices)
+                zone_covered += int(covered.sum().item())
+                zone_correct += int(matches.sum().item())
+                predicted_cells = model.zone_cells[top_zones].cpu().tolist()
+                cell_hits = matches.cpu().tolist()
+                cell_coverage = covered.cpu().tolist()
 
             if with_heading:
                 predicted = outputs["heading"]
@@ -123,11 +112,15 @@ def run_epoch(model, loader, gps_frame, device, *, heading_weight, with_heading,
                         predicted_heading_deg=predicted_degrees[index] % 360,
                         heading_error_deg=batch_heading_errors[index],
                     )
+                if zoned:
+                    east, north = predicted_cells[index]
+                    row.update(zone_east=east, zone_north=north,
+                               zone_covered=cell_coverage[index], zone_correct=cell_hits[index])
                 predictions.append(row)
                 origin_errors.append(distance_m(origin, gps))
 
     metrics = {}
-    if with_heading:
+    if supervised:
         metrics["loss"] = total_loss / len(loader.dataset)
     if predictions:
         distances = [row["error_m"] for row in predictions]
@@ -139,6 +132,9 @@ def run_epoch(model, loader, gps_frame, device, *, heading_weight, with_heading,
         )
     if heading_errors:
         metrics["heading_mae_deg"] = statistics.fmean(heading_errors)
+    if predictions and "zone_correct" in predictions[0]:
+        metrics["zone_coverage"] = zone_covered / len(predictions)
+        metrics["zone_accuracy"] = zone_correct / len(predictions)
     return metrics, predictions
 
 
@@ -153,10 +149,15 @@ def fit(args, device, output):
     samples = read_manifest(args.data_dir / "train.csv", require_heading=True)
     training, validation = split_training(samples, args.val_fraction, args.val_gap_seconds, args.seed)
     gps_frame = GPSFrame.fit(training)
+    zone_grid = make_zone_grid(training, gps_frame, args.zone_size_m) if args.zone_size_m is not None else None
     train_loader = make_loader(training, gps_frame, args, device, training=True)
     val_loader = make_loader(validation, gps_frame, args, device)
     model = (
-        Dinov2ImageGPSModel(pooling=args.dino_pooling) if args.backbone == "dinov2-small"
+        Dinov2ImageGPSModel(
+            pooling=args.dino_pooling, shared_residual=args.shared_residual, gps_correction=args.gps_correction,
+            zone_grid=zone_grid,
+        )
+        if args.backbone == "dinov2-small"
         else ImageGPSModel(fine_tune=args.fine_tune, fine_tune_layer3=args.fine_tune_layer3)
     ).to(device)
     model_info = {
@@ -168,7 +169,11 @@ def fit(args, device, output):
         model_info["backbone_config"] = model.backbone.config.to_dict()
         model_info["dino_pooling"] = model.pooling
         model_info["contiguous_pooling"] = model.contiguous_pooling
+        model_info["shared_residual"] = args.shared_residual
+        model_info["gps_correction"] = args.gps_correction
         model_info["training_views_per_image"] = 3
+        if zone_grid is not None:
+            model_info["zone_grid"] = zone_grid
     heads = [
         parameter
         for name, parameter in model.named_parameters()
@@ -189,6 +194,8 @@ def fit(args, device, output):
         f"GPS scale {gps_frame.scale_m:.2f} m",
         flush=True,
     )
+    if zone_grid is not None:
+        print(f"GPS grid: {args.zone_size_m:g} m cells, {len(zone_grid['cells'])} occupied in training", flush=True)
     print(
         "Learning rates " + ", ".join(f"{name} {rate:.1e}" for name, rate in learning_rates.items()),
         flush=True,
@@ -200,33 +207,39 @@ def fit(args, device, output):
     )
     if isinstance(model, Dinov2ImageGPSModel):
         clean_loader = make_loader(training, gps_frame, args, device)
-        train_loader = cache_embeddings(
+        train_loader = embedding_loader(
             model, (clean_loader, train_loader, train_loader), args, device, split="training"
         )
         del clean_loader
-        val_loader = cache_embeddings(model, (val_loader,), args, device, split="validation")
+        val_loader = embedding_loader(model, (val_loader,), args, device, split="validation")
+    if args.pair_batches:
+        train_loader = paired_batches(train_loader, training, args)
 
-    best_loss = math.inf
+    best_score = math.inf
     history = []
     checkpoint_path = output / "checkpoint.pt"
     for epoch in range(1, args.epochs + 1):
         train_metrics, _ = run_epoch(
             model, train_loader, gps_frame, device,
-            heading_weight=args.heading_weight, with_heading=True, optimizer=optimizer,
+            heading_weight=args.heading_weight, supervised=True, optimizer=optimizer,
+            pair_weight=args.pair_weight, zone_weight=args.zone_loss_weight,
         )
         val_metrics, val_predictions = run_epoch(
             model, val_loader, gps_frame, device,
-            heading_weight=args.heading_weight, with_heading=True,
+            heading_weight=args.heading_weight, supervised=True, zone_weight=args.zone_loss_weight,
         )
         history.append({"epoch": epoch, "train": train_metrics, "validation": val_metrics})
-        print(
+        summary = (
             f"Epoch {epoch:02d}  train {train_metrics['loss']:.4f}  val {val_metrics['loss']:.4f}  "
-            f"val GPS {val_metrics['location_mean_m']:.1f} m  "
-            f"val heading {val_metrics['heading_mae_deg']:.1f}°",
-            flush=True,
+            f"val GPS {val_metrics['location_mean_m']:.1f} m"
         )
-        if val_metrics["loss"] < best_loss:
-            best_loss = val_metrics["loss"]
+        if "heading_mae_deg" in val_metrics:
+            summary += f"  val heading {val_metrics['heading_mae_deg']:.1f}°"
+        if "zone_accuracy" in val_metrics:
+            summary += f"  val zone {val_metrics['zone_accuracy']:.1%}"
+        print(summary, flush=True)
+        if val_metrics[args.checkpoint_metric] < best_score:
+            best_score = val_metrics[args.checkpoint_metric]
             torch.save(
                 {
                     "epoch": epoch,
@@ -235,6 +248,10 @@ def fit(args, device, output):
                     "validation": val_metrics,
                     "validation_images": [sample.name for sample in validation],
                     "heading_weight": args.heading_weight,
+                    "checkpoint_metric": args.checkpoint_metric,
+                    "pair_batches": args.pair_batches,
+                    "pair_weight": args.pair_weight,
+                    "zone_loss_weight": args.zone_loss_weight,
                     "learning_rates": learning_rates,
                     "model_info": model_info,
                 },
@@ -274,15 +291,20 @@ def evaluate_checkpoint(checkpoint_path, args, device, *, validation=False):
             config=model_info["backbone_config"],
             pooling=model_info.get("dino_pooling", "quadrants"),
             contiguous_pooling=model_info.get("contiguous_pooling", False),
+            shared_residual=model_info.get("shared_residual", False),
+            gps_correction=model_info.get("gps_correction", "none"),
+            zone_grid=model_info.get("zone_grid"),
         )
         if model_info.get("backbone") == "dinov2-small"
         else ImageGPSModel(pretrained=False)
     ).to(device)
     model.load_state_dict(checkpoint["model"])
+    if isinstance(model, Dinov2ImageGPSModel) and args.feature_cache_dir is not None:
+        loader = embedding_loader(model, (loader,), args, device, split="validation" if validation else "test")
     metrics, predictions = run_epoch(
         model, loader, gps_frame, device,
         heading_weight=checkpoint.get("heading_weight", args.heading_weight) if validation else 0.0,
-        with_heading=validation,
+        supervised=validation, zone_weight=checkpoint.get("zone_loss_weight", args.zone_loss_weight),
     )
     return checkpoint, metrics, predictions
 
@@ -307,7 +329,18 @@ def main():
     parser.add_argument("--backbone", choices=("resnet18", "dinov2-small"), default="resnet18")
     parser.add_argument("--dino-pooling", choices=DINO_POOLING, default="quadrants",
                         help="DINOv2 features for GPS and heading")
-    parser.add_argument("--heading-weight", type=positive_float, default=1.0)
+    parser.add_argument("--shared-residual", action="store_true",
+                        help="add a 256-wide residual block to the shared DINOv2 projection")
+    parser.add_argument("--gps-correction", choices=DINO_GPS_CORRECTIONS, default="none",
+                        help="add a GPS correction, including yaw-conditioned CLS + GeM fusion")
+    parser.add_argument("--heading-weight", type=float, default=1.0,
+                        help="heading loss weight, or 0 for GPS-only training")
+    parser.add_argument("--checkpoint-metric", choices=("loss", "location_mean_m"), default="loss")
+    parser.add_argument("--zone-size-m", type=positive_float, help="local GPS grid cell width in meters")
+    parser.add_argument("--zone-loss-weight", type=positive_float, default=0.25)
+    parser.add_argument("--feature-cache-dir", type=Path, help="reuse frozen DINOv2 embeddings across runs")
+    parser.add_argument("--pair-batches", action="store_true", help="keep opposite-facing photos together in batches")
+    parser.add_argument("--pair-weight", type=float, default=0.0, help="weight on GPS consistency within each pair")
     parser.add_argument("--val-fraction", type=positive_float, default=0.2)
     parser.add_argument("--val-gap-seconds", type=float, default=5.0)
     tuning = parser.add_mutually_exclusive_group()
@@ -319,10 +352,25 @@ def main():
 
     if args.dino_pooling != "quadrants" and args.backbone != "dinov2-small":
         parser.error("--dino-pooling requires --backbone dinov2-small")
+    if args.shared_residual and args.backbone != "dinov2-small":
+        parser.error("--shared-residual requires --backbone dinov2-small")
+    if args.gps_correction != "none" and args.backbone != "dinov2-small":
+        parser.error("--gps-correction requires --backbone dinov2-small")
+    if args.zone_size_m is not None and (args.backbone != "dinov2-small" or args.dino_pooling == "quadrants"
+                                        or args.gps_correction != "none" or args.evaluate):
+        parser.error("--zone-size-m requires DINOv2 training with GeM pooling and standard GPS features")
     if args.backbone == "dinov2-small" and (args.fine_tune or args.fine_tune_layer3):
         parser.error("ResNet fine-tuning options require --backbone resnet18")
     if args.validation and not args.evaluate:
         parser.error("--validation requires --evaluate")
+    if not math.isfinite(args.heading_weight) or args.heading_weight < 0:
+        parser.error("--heading-weight must be finite and nonnegative")
+    if not args.evaluate and args.gps_correction in ("yaw", "strips-yaw", "strips-film", "fusion-film") and not args.heading_weight:
+        parser.error("Yaw conditioning requires a positive --heading-weight")
+    if not math.isfinite(args.pair_weight) or args.pair_weight < 0 or (args.pair_weight and not args.pair_batches):
+        parser.error("--pair-weight must be finite and nonnegative. A positive weight requires --pair-batches.")
+    if args.pair_batches and args.evaluate:
+        parser.error("--pair-batches applies to training")
     if args.epochs < 1 or args.batch_size < 1 or args.workers < 0:
         parser.error("epochs and batch size must be positive, and workers must be nonnegative")
     if args.val_fraction >= 1 or not math.isfinite(args.val_gap_seconds) or args.val_gap_seconds < 0:
@@ -348,6 +396,11 @@ def main():
         write_predictions(args.output / f"{split}_predictions.csv", predictions)
         report = {
             "best_epoch": checkpoint["epoch"],
+            "checkpoint_metric": checkpoint.get("checkpoint_metric", "loss"),
+            "heading_weight": checkpoint.get("heading_weight", args.heading_weight),
+            "pair_batches": checkpoint.get("pair_batches", False),
+            "pair_weight": checkpoint.get("pair_weight", 0.0),
+            "zone_loss_weight": checkpoint.get("zone_loss_weight"),
             "validation": checkpoint["validation"],
             "history": history,
         }
@@ -364,7 +417,7 @@ def main():
             f"median {metrics['location_median_m']:.1f} m  "
             f"train-origin baseline mean {metrics['origin_baseline_mean_m']:.1f} m"
         )
-        if args.validation:
+        if "heading_mae_deg" in metrics:
             summary += f"  heading MAE {metrics['heading_mae_deg']:.1f}°"
         print(summary)
         print(f"Results written to {args.output}")

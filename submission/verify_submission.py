@@ -24,6 +24,9 @@ def reference_model(checkpoint):
             config=info["backbone_config"],
             pooling=info.get("dino_pooling", "quadrants"),
             contiguous_pooling=info.get("contiguous_pooling", False),
+            shared_residual=info.get("shared_residual", False),
+            gps_correction=info.get("gps_correction", "none"),
+            zone_grid=info.get("zone_grid"),
         )
     elif info["backbone"] == "resnet18":
         model = ImageGPSModel(pretrained=False)

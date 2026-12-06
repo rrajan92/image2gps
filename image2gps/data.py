@@ -198,12 +198,9 @@ class ImageGPSDataset(Dataset):
     def __len__(self):
         return len(self.samples)
 
-    def __getitem__(self, index):
+    def target(self, index):
         sample = self.samples[index]
-        with Image.open(sample.image) as source:
-            image = self.transform(ImageOps.exif_transpose(source).convert("RGB"))
         item = {
-            "image": image,
             "name": sample.name,
             "position": self.positions[index],
             "gps": torch.tensor(sample.gps, dtype=torch.float64),
@@ -211,3 +208,8 @@ class ImageGPSDataset(Dataset):
         if sample.heading is not None:
             item["heading"] = torch.tensor(sample.heading, dtype=torch.float32)
         return item
+
+    def __getitem__(self, index):
+        with Image.open(self.samples[index].image) as source:
+            image = self.transform(ImageOps.exif_transpose(source).convert("RGB"))
+        return {"image": image, **self.target(index)}

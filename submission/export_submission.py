@@ -61,7 +61,7 @@ def build_sources(checkpoint):
     upstream_data = (REPO / "image2gps/data.py").read_text(encoding="utf-8")
     if backbone == "dinov2-small":
         core = upstream_definitions(
-            upstream_model, ("projection", "DINO_POOLING", "Dinov2ImageGPSModel")
+            upstream_model, ("projection", "DINO_POOLING", "DINO_GPS_CORRECTIONS", "Dinov2ImageGPSModel")
         )
         if core.count(TRANSFORMERS_INIT) != 1:
             raise ValueError("The upstream DINOv2 constructor changed. Review the adapter.")
@@ -72,6 +72,9 @@ def build_sources(checkpoint):
             "config": info["backbone_config"],
             "pooling": info.get("dino_pooling", "quadrants"),
             "contiguous_pooling": info.get("contiguous_pooling", False),
+            "shared_residual": info.get("shared_residual", False),
+            "gps_correction": info.get("gps_correction", "none"),
+            "zone_grid": info.get("zone_grid"),
         }
     elif backbone == "resnet18":
         core = upstream_definitions(upstream_model, ("projection", "ImageGPSModel"))

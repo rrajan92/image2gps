@@ -122,13 +122,22 @@ class Dinov2ImageGPSModel(nn.Module):
         if zone_grid is not None:
             cells = torch.tensor(zone_grid["cells"], dtype=torch.long)
             self.zone_width = zone_grid["width"]
+            self.zone_mode = zone_grid.get("mode", "hard")
+            if self.zone_mode not in ("hard", "soft"):
+                raise ValueError(f"Unsupported GPS zone mode: {self.zone_mode!r}")
             self.register_buffer("zone_cells", cells)
-            self.register_buffer("zone_centers", (cells.float() + 0.5) * self.zone_width)
+            if self.zone_mode == "hard":
+                self.register_buffer("zone_centers", (cells.float() + 0.5) * self.zone_width)
+            rng_state = torch.get_rng_state() if self.zone_mode == "soft" else None
             width = 256 + self.hidden_size
             self.zone_classifier = nn.Linear(width, len(cells))
             self.zone_refiner = nn.Sequential(
                 nn.Linear(width + len(cells), 128), nn.LayerNorm(128), nn.GELU(), nn.Linear(128, 2),
             )
+            if rng_state is not None:
+                torch.set_rng_state(rng_state)
+                nn.init.zeros_(self.zone_refiner[-1].weight)
+                nn.init.zeros_(self.zone_refiner[-1].bias)
 
     def train(self, mode: bool = True):
         super().train(mode)
@@ -193,12 +202,14 @@ class Dinov2ImageGPSModel(nn.Module):
             features = torch.cat((gps_features, gem), dim=1)
             logits = self.zone_classifier(features)
             refinement = self.zone_refiner(torch.cat((features, logits.softmax(dim=1)), dim=1))
-            local_offset = torch.tanh(position + refinement) * (self.zone_width / 2)
             top_zone = logits.argmax(dim=1)
-            outputs.update(
-                position=self.zone_centers[top_zone] + local_offset,
-                zone_logits=logits, zone_offset=local_offset, zone_index=top_zone,
-            )
+            if self.zone_mode == "soft":
+                outputs["position"] = position + refinement
+            else:
+                local_offset = torch.tanh(position + refinement) * (self.zone_width / 2)
+                outputs["position"] = self.zone_centers[top_zone] + local_offset
+                outputs["zone_offset"] = local_offset
+            outputs.update(zone_logits=logits, zone_index=top_zone)
         if include_heading:
             outputs["heading"] = heading
         return outputs

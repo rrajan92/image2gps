@@ -169,6 +169,8 @@ HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_zone_experiment
 
 Zone IDs and centers are derived from training labels. The summary reports held-out zone coverage, top-1 zone accuracy, GPS error, and the opposite-view gap. Checkpoint selection uses validation GPS error from the top-zone prediction.
 
+Use `--zone-mode soft` with the trainer or the grid experiment to keep the continuous GPS head. The refiner receives the image features and all zone probabilities, and its correction starts at zero. Both training and inference use continuous coordinates. In the experiment, `--hard-zone-reference-run` adds a saved hard-zone model to the comparison.
+
 ### Predicted yaw as an input to GPS
 
 ```sh

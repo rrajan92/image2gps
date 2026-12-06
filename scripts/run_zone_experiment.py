@@ -37,6 +37,7 @@ def summarize(output, sizes, data_dir, seed, references):
         if grid := report["model"].get("zone_grid"):
             row.update(
                 zone_size_m=grid["size_m"], training_zones=len(grid["cells"]),
+                zone_mode=grid.get("mode", "hard"),
                 validation_zone_coverage=report["validation"]["zone_coverage"],
                 validation_zone_accuracy=report["validation"]["zone_accuracy"],
             )
@@ -55,6 +56,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--feature-cache-dir", type=Path, default=Path("data/.dino-features"))
     parser.add_argument("--zone-sizes", nargs="+", type=float, default=(25, 30, 40))
+    parser.add_argument("--zone-mode", choices=("hard", "soft"), default="hard")
     parser.add_argument("--zone-loss-weight", type=float, default=0.25)
     parser.add_argument("--heading-weight", type=float, default=0.05)
     parser.add_argument("--epochs", type=int, default=20)
@@ -64,6 +66,7 @@ def main():
     parser.add_argument("--device", default="auto")
     parser.add_argument("--reference-run", type=Path, required=True)
     parser.add_argument("--heading-reference-run", type=Path, required=True)
+    parser.add_argument("--hard-zone-reference-run", type=Path)
     args = parser.parse_args()
     if len(set(args.zone_sizes)) != len(args.zone_sizes) or any(
         not math.isfinite(size) or size <= 0 for size in args.zone_sizes
@@ -80,16 +83,17 @@ def main():
                 sys.executable, "-m", "image2gps.train", "--data-dir", str(args.data_dir),
                 "--backbone", "dinov2-small", "--dino-pooling", "gem-strips",
                 "--heading-weight", str(args.heading_weight), "--zone-size-m", str(size),
+                "--zone-mode", args.zone_mode,
                 "--zone-loss-weight", str(args.zone_loss_weight), "--checkpoint-metric", "location_mean_m",
                 "--feature-cache-dir", str(args.feature_cache_dir), "--device", args.device,
                 "--workers", str(args.workers), "--epochs", str(args.epochs),
                 "--batch-size", str(args.batch_size), "--seed", str(args.seed),
                 "--output", str(args.output / f"zone-{size:g}m"),
             ], check=True)
-        rows = summarize(
-            args.output, args.zone_sizes, args.data_dir, args.seed,
-            [("best-prior", args.reference_run), ("continuous-with-heading", args.heading_reference_run)],
-        )
+        references = [("best-prior", args.reference_run), ("continuous-with-heading", args.heading_reference_run)]
+        if args.hard_zone_reference_run is not None:
+            references.append(("hard-zone-reference", args.hard_zone_reference_run))
+        rows = summarize(args.output, args.zone_sizes, args.data_dir, args.seed, references)
     except subprocess.CalledProcessError as error:
         parser.exit(error.returncode, f"error: trainer exited with status {error.returncode}\n")
     except (OSError, ValueError, KeyError) as error:

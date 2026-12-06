@@ -149,7 +149,10 @@ def fit(args, device, output):
     samples = read_manifest(args.data_dir / "train.csv", require_heading=True)
     training, validation = split_training(samples, args.val_fraction, args.val_gap_seconds, args.seed)
     gps_frame = GPSFrame.fit(training)
-    zone_grid = make_zone_grid(training, gps_frame, args.zone_size_m) if args.zone_size_m is not None else None
+    zone_grid = (
+        make_zone_grid(training, gps_frame, args.zone_size_m, mode=args.zone_mode)
+        if args.zone_size_m is not None else None
+    )
     train_loader = make_loader(training, gps_frame, args, device, training=True)
     val_loader = make_loader(validation, gps_frame, args, device)
     model = (
@@ -195,7 +198,8 @@ def fit(args, device, output):
         flush=True,
     )
     if zone_grid is not None:
-        print(f"GPS grid: {args.zone_size_m:g} m cells, {len(zone_grid['cells'])} occupied in training", flush=True)
+        print(f"GPS grid: {args.zone_size_m:g} m cells, {len(zone_grid['cells'])} occupied in training, "
+              f"{args.zone_mode} decoding", flush=True)
     print(
         "Learning rates " + ", ".join(f"{name} {rate:.1e}" for name, rate in learning_rates.items()),
         flush=True,
@@ -337,6 +341,8 @@ def main():
                         help="heading loss weight, or 0 for GPS-only training")
     parser.add_argument("--checkpoint-metric", choices=("loss", "location_mean_m"), default="loss")
     parser.add_argument("--zone-size-m", type=positive_float, help="local GPS grid cell width in meters")
+    parser.add_argument("--zone-mode", choices=("hard", "soft"), default="hard",
+                        help="anchor GPS to the top zone or use all zone probabilities in a continuous refinement")
     parser.add_argument("--zone-loss-weight", type=positive_float, default=0.25)
     parser.add_argument("--feature-cache-dir", type=Path, help="reuse frozen DINOv2 embeddings across runs")
     parser.add_argument("--pair-batches", action="store_true", help="keep opposite-facing photos together in batches")
@@ -359,6 +365,8 @@ def main():
     if args.zone_size_m is not None and (args.backbone != "dinov2-small" or args.dino_pooling == "quadrants"
                                         or args.gps_correction != "none" or args.evaluate):
         parser.error("--zone-size-m requires DINOv2 training with GeM pooling and standard GPS features")
+    if args.zone_mode == "soft" and args.zone_size_m is None:
+        parser.error("--zone-mode soft requires --zone-size-m")
     if args.backbone == "dinov2-small" and (args.fine_tune or args.fine_tune_layer3):
         parser.error("ResNet fine-tuning options require --backbone resnet18")
     if args.validation and not args.evaluate:

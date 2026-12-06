@@ -4,16 +4,15 @@ import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import csv
-import errno
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 
 from PIL import Image
+from prepare_dataset import link_photo
 
 
 # Includes the contiguous survey footprint, with a margin for GPS noise.
@@ -39,12 +38,7 @@ def write_manifest(path, fields, rows):
 
 def link_image(source, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.link(source, dest)
-    except OSError as error:
-        if error.errno != errno.EXDEV:
-            raise
-        shutil.copyfile(source, dest)
+    link_photo(source, dest)
 
 
 def checked_path(name, kind):

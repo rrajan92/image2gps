@@ -1,12 +1,13 @@
 # image2gps dataset preparation
 
-From the project root, run the exporter with Python 3.8+ and Swift on macOS. Swift is included in the Xcode Command Line Tools.
+From the project root, use Python 3.12 on Windows, macOS, or Linux.
 
 ```sh
-python3 scripts/prepare_dataset.py
+python -m pip install -r requirements-processing.txt
+python scripts/prepare_dataset.py --train-dir data/train --test-dir data/test --output data/processed
 ```
 
-The exporter reads SensorLogger recordings at `data/train/<recording>/`, labeled photo attempts at `data/train/<session>/<point-id>/attempt_*/`, and the test photos listed in `data/test/metadata.csv`. It writes the images and manifests into `data/processed/`. For another export, pass a new directory with `--output`. Use `--fps` to change the default sampling rate of one frame per second.
+The exporter accepts the original SensorLogger MP4s and sensor files at `data/train/<recording>/`, labeled photo attempts at `data/train/<session>/<point-id>/attempt_*/`, or both. It reads test labels from `data/test/metadata.csv` and writes images, `train.csv`, and `test.csv`. PyAV decodes the original MP4s and reads their embedded capture timestamps. Use `--fps` to change the default sampling rate of one frame per second or `--motion-mask` to retain all native frames with validity flags. Use `--video-backend swift` on macOS for the original JPEG decoder. The two decoders can encode slightly different JPEG pixels. [PyAV time and timestamp documentation](https://pyav.org/docs/stable/api/time.html)
 
 ### Append new video recordings to the training fold
 
@@ -30,6 +31,46 @@ python3 scripts/holdout_photo_sessions.py --input data/processed-filtered-videos
 
 Use `--data-dir data/processed-session-holdout` for the next training run. The `split` column in `train.csv` fixes the fold assignments independently of the seed and validation fraction. Both held-out photo sessions go to validation, and every video goes to training with its existing frame masks. Photo sites can recur across sessions, so this split measures performance on new captures at known locations.
 
+### Share the raw sources and reproduce preprocessing
+
+```sh
+# Build the archive from the original captures.
+python -m pip install -r requirements-processing.txt
+python scripts/package_raw_dataset.py --output data/share/image2gps-raw.zip
+
+# Extract and process it on Windows, macOS, or Linux.
+python -m zipfile -e image2gps-raw.zip data/raw-share
+python -m pip install Pillow
+python scripts/reprocess_raw_dataset.py --raw-dir data/raw-share --output data/processed-custom
+```
+
+The raw archive contains the original MP4s, sensor CSVs, photo attempts, and location-only test data. It also includes a separate `frame-cache/` with every decoded video frame and its capture timestamp. The cache lets the receiving machine recompute labels and choose masks without Swift. It contains no GPS, heading, validity, or train/validation decisions.
+
+When starting directly from the original `data/train` and `data/test` folders, run the same recipe with `--raw-dir data --video-backend pyav`. It decodes the original MP4s on the receiving machine. The recipe automatically uses a cache when present and no backend is specified.
+
+The default recipe reproduces the session holdout used by the current checkpoint. It samples the original November 24 22:28:28 recording at 1 fps and filters that export together with the photo attempts. It then appends the seven newer clips at their native frame rates with motion masks, and holds out the cloudy-evening A and sunny-afternoon B photo sessions. Use `--bounds`, `--review`, or `--skip-filter` for the first filtering stage, `--motion-speed` and `--motion-tilt` for the newer clips, and `--validation-a` and `--validation-b` to change the held-out sessions. Use `--skip-motion-mask --fps 1` to sample the newer recordings without motion screening. This still requires valid GPS and orientation for each selected frame.
+
+Run training, checkpoint evaluation, or the map renderer with `--data-dir data/processed-custom`. For a different pipeline, pass `--frame-cache data/raw-share/frame-cache` to `prepare_dataset.py` and run the individual filtering and splitting steps on its output.
+
+### Share the already-processed fixed split
+
+```sh
+python3 scripts/package_dataset.py pack \
+  --data-dir data/processed-session-holdout --output data/share/session-holdout
+```
+
+Share the two resulting ZIP64 archives. The training archive contains the usable training images and their CSV. The validation archive contains the held-out photos and their CSV, plus the separate location-only test split. The archives preserve the original JPEG bytes and relative paths. Masked frames are omitted from the archives.
+
+With Python 3.12 available as `python`, extract both archives into the same directory and assemble the manifest:
+
+```sh
+python -m zipfile -e image2gps-train.zip data/shared
+python -m zipfile -e image2gps-validation.zip data/shared
+python scripts/package_dataset.py assemble --data-dir data/shared
+```
+
+Run training or checkpoint evaluation with `--data-dir data/shared`. Extraction and assembly use the Python standard library and can run on Windows without Swift.
+
 ## Alignment and heading
 
 The exporter samples actual video presentation timestamps and uses the embedded SensorLogger capture timestamp for each sampled frame. When the timing track is absent, it uses the MP4 filename timestamp plus elapsed presentation time. `timestamp_source` records which method was used. The `timestamp_ns` column is capture time in epoch nanoseconds, and `video_pts_ns` is relative to the first video frame. [SensorLogger video timing reference](https://github.com/tszheichoi/awesome-sensor-logger/blob/main/VIDEO.md#aligning-video-with-sensor-data)
@@ -42,7 +83,7 @@ GPS coordinates are interpolated from `Location.csv` on the same clock. Frames r
 
 For each attempt, the exporter matches JPEGs to `measurements.csv` by `image_basename`. It uses the supplied latitude, longitude, and `heading_true_deg`, and converts the timezone-aware photo, location, and heading timestamps to epoch nanoseconds. These timestamps retain the timing of each measurement. The supplied labels may precede the photo and use the location fix collected for the attempt.
 
-Attempts without a CSV and rows without a matching image are reported and skipped. The photos are hard-linked on the same filesystem to avoid duplicating their storage, with copying used across filesystems. This format can be processed without Swift when no video recordings are present.
+Attempts without a CSV and rows without a matching image are reported and skipped. The photos are hard-linked on the same filesystem to avoid duplicating their storage, with copying used across filesystems. Photo-only export needs no video decoder.
 
 ## Model inputs and targets
 

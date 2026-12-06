@@ -18,6 +18,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from extract_frames_portable import extract_frames_portable
+
 
 NS_PER_SECOND = 1_000_000_000
 LOCATION_FIELDS = ("image", "latitude", "longitude")
@@ -162,6 +164,28 @@ def extract_frames(video, frame_dir, fps, module_cache):
     return csv.DictReader(StringIO(result.stdout))
 
 
+def cached_frames(cache, video, frame_dir, fps):
+    source = cache / video.parent.parent.name / video.stem
+    frame_dir.mkdir(parents=True)
+    rows = read_csv(source / "frames.csv")
+    if not rows:
+        raise ValueError(f"{source}: empty frame cache")
+    slot = 0
+    for index, frame in enumerate(rows):
+        name = f"frame_{index}.jpg"
+        if frame["image"] != name:
+            raise ValueError(f"{source}: expected cache entry {name}")
+        if fps != "all":
+            seconds = int(frame["video_pts_ns"]) / NS_PER_SECOND
+            if seconds < slot / fps:
+                continue
+            slot = max(slot + 1, math.floor(seconds * fps) + 1)
+            if frame["timestamp_source"] == "filename_pts_unmatched":
+                raise ValueError(f"{video}: no capture timestamp within 20 ms of {name}")
+        link_photo(source / name, frame_dir / name)
+        yield frame
+
+
 def export_recording(recording, videos, output, args, module_cache, *, train_only=False):
     metadata_path = recording / "Metadata.csv"
     metadata = read_csv(metadata_path)
@@ -200,7 +224,14 @@ def export_recording(recording, videos, output, args, module_cache, *, train_onl
         rejected = Counter()
         capture_times = set()
         frame_rate = "all" if args.motion_mask else args.fps
-        for frame in extract_frames(video, output / relative_dir, frame_rate, module_cache):
+        frame_dir = output / relative_dir
+        if args.frame_cache:
+            frames = cached_frames(args.frame_cache, video, frame_dir, frame_rate)
+        elif args.video_backend == "swift":
+            frames = extract_frames(video, frame_dir, frame_rate, module_cache)
+        else:
+            frames = extract_frames_portable(video, frame_dir, frame_rate)
+        for frame in frames:
             decoded += 1
             image = relative_dir / frame["image"]
             timestamp = int(frame["timestamp_ns"])
@@ -283,7 +314,7 @@ def link_photo(source, destination):
     try:
         os.link(source, destination)
     except OSError as error:
-        if error.errno != errno.EXDEV:
+        if error.errno not in (errno.EXDEV, errno.ENOTSUP) and getattr(error, "winerror", None) not in (1, 17, 50):
             raise
         shutil.copyfile(source, destination)
 
@@ -428,6 +459,10 @@ def main():
     parser.add_argument("--train-dir", type=Path, default=Path("data/train"))
     parser.add_argument("--test-dir", type=Path, default=Path("data/test"))
     parser.add_argument("--output", type=Path, default=Path("data/processed"))
+    parser.add_argument("--frame-cache", type=Path, help="use predecoded frames and timestamps")
+    parser.add_argument("--video-backend", choices=("pyav", "swift"), default="pyav",
+                        help="decode videos with PyAV (default) or macOS Swift")
+    parser.add_argument("--video-recording", action="append", help="limit video export to this recording directory name")
     parser.add_argument(
         "--append-videos-to", type=Path, metavar="DATASET",
         help="extend an existing processed dataset with new video recordings marked train-only",
@@ -453,8 +488,14 @@ def main():
         videos_by_recording = {}
         for video in sorted(args.train_dir.glob("*/Camera/*.mp4")):
             recording = video.parent.parent
+            if args.video_recording and recording.name not in args.video_recording:
+                continue
             if Path("train") / recording.name / video.stem not in processed_clips:
                 videos_by_recording.setdefault(recording, []).append(video)
+        if args.video_recording and (missing := set(args.video_recording).difference(
+            recording.name for recording in videos_by_recording
+        )):
+            raise ValueError(f"No unprocessed MP4 for video recording(s): {', '.join(sorted(missing))}")
         attempts = (
             sorted(path for path in args.train_dir.rglob("attempt_*") if path.is_dir())
             if base is None else []
@@ -463,8 +504,9 @@ def main():
             raise ValueError(f"No new SensorLogger videos in {args.train_dir} to append")
         if not videos_by_recording and not attempts:
             raise ValueError(f"No SensorLogger videos or photo attempt folders in {args.train_dir}")
-        if videos_by_recording and (sys.platform != "darwin" or shutil.which("swift") is None):
-            raise ValueError("Video frame extraction requires macOS and Swift (Xcode Command Line Tools)")
+        if videos_by_recording and not args.frame_cache and args.video_backend == "swift":
+            if sys.platform != "darwin" or shutil.which("swift") is None:
+                raise ValueError("Swift extraction requires macOS and Swift. Use the PyAV backend on Windows or Linux.")
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=".image2gps-", dir=output.parent) as temp:

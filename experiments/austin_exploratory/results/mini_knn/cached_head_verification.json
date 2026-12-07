@@ -1,0 +1,6 @@
+{
+  "n": 584,
+  "max_discrepancy_m": 9.490188568160684e-05,
+  "mean_discrepancy_m": 1.1882945733093744e-05,
+  "note": "NumPy head vs cached balanced GPU predictions; full image encoder not executed."
+}

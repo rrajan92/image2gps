@@ -1,0 +1,31 @@
+{
+  "split": "validation",
+  "fingerprint": {
+    "map_sha256": "742e3bf82543b8c294cb5634590b2bd81cb66b5adaa3d73c38112035799a2039",
+    "walkable_sha256": "1f222ca347f1a6446338c0733dca9523030cab5605b747320eecfc9ce409871a",
+    "bounds": [
+      39.9503,
+      -75.19275,
+      39.95295,
+      -75.18995
+    ],
+    "script_sha256": "57ded81231055511834478ee1129743bf7bff75b2cea7faa34c134e014b1d5a6",
+    "validation_sha256": {
+      "gps-only": "a2cca63d4ed9cee1533c2bbfe71812e483c8429e3bdce788c24b862fc8d2eaa5",
+      "hard-zone-40m": "e54304eb53e2f3540d2ba0a098f37c766674296a50915892d1fc878f602ea166",
+      "soft-zone-40m": "597429e5f7165106b8ae60ee2d7a3081ad08501f8a0fa0843f05b763cb2b5a5f"
+    }
+  },
+  "prediction_sha256": {
+    "gps-only": "a2cca63d4ed9cee1533c2bbfe71812e483c8429e3bdce788c24b862fc8d2eaa5",
+    "hard-zone-40m": "e54304eb53e2f3540d2ba0a098f37c766674296a50915892d1fc878f602ea166",
+    "soft-zone-40m": "597429e5f7165106b8ae60ee2d7a3081ad08501f8a0fa0843f05b763cb2b5a5f"
+  },
+  "timing": {
+    "repeats": 3,
+    "batch_size": 1,
+    "unit": "milliseconds",
+    "includes": "CPU projection and coordinate conversions; excludes model, load, and scoring",
+    "extra_vs_raw_ms": "measured method mean minus raw-copy mean; may contain timing noise"
+  }
+}

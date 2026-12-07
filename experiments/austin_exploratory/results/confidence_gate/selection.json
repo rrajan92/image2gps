@@ -1,0 +1,26 @@
+{
+  "fingerprint": {
+    "walkable.geojson": "1f222ca347f1a6446338c0733dca9523030cab5605b747320eecfc9ce409871a",
+    "campus.geojson": "742e3bf82543b8c294cb5634590b2bd81cb66b5adaa3d73c38112035799a2039",
+    "model.py": "f4023e48ddb01ecaab39a07c6afb90350ea681e7bf87e663a831b8f628dbb4eb",
+    "model.pt": "0995c51e62eaa1a6c16b4dba3a92163432ef399b9ea3b8701924d362c525e503",
+    "preprocess.py": "3c1f31c4e910d87e67314156016795f86d723c87b2af349f884202a7de273934",
+    "validation_predictions": "597429e5f7165106b8ae60ee2d7a3081ad08501f8a0fa0843f05b763cb2b5a5f",
+    "script": "aee231f0379eefcb3329d34c47bc806a2dad996b04c4308e112a776c6c0d42d4"
+  },
+  "winner": {
+    "metric": "none",
+    "lower": null,
+    "upper": null,
+    "min_m": 0,
+    "max_m": null
+  },
+  "midwinner": {
+    "metric": "top1",
+    "lower": 0.5794561046698204,
+    "upper": 0.988629547793654,
+    "min_m": 0,
+    "max_m": null,
+    "quantile_band": "0.2-0.8"
+  }
+}

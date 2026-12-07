@@ -1,0 +1,8 @@
+{
+  "mini_knn_inputs/cached_predictions.npz": "4e0b1479003f3f5cc43cfa6f02315e1bfcc17a78ee5b8c7d4c2b40f50c6079c1",
+  "mini_knn_inputs/train_index.csv": "c96aab191d83fb03955b946c7b810bce24e9a2ffef6676cedc12252b15879ee6",
+  "mini_knn_inputs/validation_index.csv": "c4c90854b175194585075eae774e141997f43e96545c8b7fcc5b333308074547",
+  "mini_knn_inputs/train_features.npy": "cde6c3c0f6e90f3d57ef2176c9612df237e3c7819d62a7ff3cd78cc40d5e530b",
+  "mini_knn_inputs/validation_features.npy": "996be8dd9b51d9a3fae31d8221e9dbb3ce719fefeb48fcfb518e7a9dbc41af3b",
+  "mini_knn_inputs/metadata.json": "4b34504d544a86075a5b5c89b4465f9f0a9a6d52698914b1268224ccce9341a6"
+}

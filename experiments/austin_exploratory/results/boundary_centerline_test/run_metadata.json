@@ -1,0 +1,30 @@
+{
+  "split": "test",
+  "fingerprint": {
+    "map_sha256": "742e3bf82543b8c294cb5634590b2bd81cb66b5adaa3d73c38112035799a2039",
+    "bounds": [
+      39.9503,
+      -75.19275,
+      39.95295,
+      -75.18995
+    ],
+    "script_sha256": "3b69f618e10642b363d26fa7b06828d7480795227a7474a796add799ff04cd69",
+    "validation_sha256": {
+      "gps-only": "a2cca63d4ed9cee1533c2bbfe71812e483c8429e3bdce788c24b862fc8d2eaa5",
+      "hard-zone-40m": "e54304eb53e2f3540d2ba0a098f37c766674296a50915892d1fc878f602ea166",
+      "soft-zone-40m": "597429e5f7165106b8ae60ee2d7a3081ad08501f8a0fa0843f05b763cb2b5a5f"
+    }
+  },
+  "prediction_sha256": {
+    "gps-only": "bdc44c0394e0f0469de632628b763c7af463576c8bc6c979976d42891f49b7b2",
+    "hard-zone-40m": "acb4dd56bfe6f6af6f030b9556e2f8313d86ba18c250a24e749d94e5dcc16935",
+    "soft-zone-40m": "b684a811f71eccaa5a7dddd5c3f801578d642ab2ff2f62c023f5c01bc1c5ea32"
+  },
+  "timing": {
+    "repeats": 3,
+    "batch_size": 1,
+    "unit": "milliseconds",
+    "includes": "CPU projection and coordinate conversions; excludes model, load, and scoring",
+    "extra_vs_raw_ms": "measured method mean minus raw-copy mean; may contain timing noise"
+  }
+}

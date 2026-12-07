@@ -1,0 +1,28 @@
+{
+  "map": {
+    "repository": "https://github.com/rrajan92/image2gps",
+    "commit": "3be0fb996799df8880cfbaa35a865604a5829f60",
+    "map_path": "web/campus.geojson",
+    "bounds_path": "scripts/filter_dataset.py",
+    "bounds_south_west_north_east": [39.95030, -75.19275, 39.95295, -75.18995],
+    "attribution": "OpenStreetMap contributors; path features from existing repository snapshot"
+  },
+  "gps-only": {
+    "source": "https://drive.google.com/drive/folders/1ws3dVb6tZQZFSUpDK7B6DVAOg5rEPVhI",
+    "validation_csv": "https://drive.google.com/file/d/1M2iKrzaZu2o0bITm1copB6gbLt7gyjg7/view",
+    "test_csv": "https://drive.google.com/file/d/1HVrP3Ksf8IIq-PK61mxfQYUhyEuOJHnO/view",
+    "metrics": "https://drive.google.com/file/d/1RAyKrJ8KV-0l-Bar_mNldk9eunJrSY-7/view",
+    "validation_mean_m": 40.82766072789984
+  },
+  "hard-zone-40m": {
+    "source": "image2gps-dinov2-hard-zone-sweep-20261206T215026Z-1-001.zip",
+    "run": "image2gps-dinov2-hard-zone-sweep/zone-40m",
+    "validation_mean_m": 27.257079573906818,
+    "selection": "Lowest original mean validation GPS error among hard-zone 25, 30, and 40 m runs"
+  },
+  "soft-zone-40m": {
+    "source": "image2gps-dinov2-zone-soft-20261206T215022Z-1-001.zip",
+    "run": "image2gps-dinov2-zone-soft/zone-40m",
+    "validation_mean_m": 28.629943052065194
+  }
+}

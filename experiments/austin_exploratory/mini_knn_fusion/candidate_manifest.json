@@ -1,0 +1,9 @@
+{
+  "source_sha256": {
+    "model.py": "f4f206bea1f3ec4cfe4889df871e1cc2530302b7d0306b052bf601b20ae37200",
+    "model.pt": "b1f4c3556c8694902da09581ca626fc940c11374a4957303313c91872d7ddf3d",
+    "preprocess.py": "046762902433abfe6f1b033eb8f879ab68ea31d6bf2bcf322f07301ab98c3bd6"
+  },
+  "bank_sha256": "867ec9e945cfd024ba933b18ff248aef221ca91d6aea84f06549716afed409ca",
+  "validation_features_sha256": "996be8dd9b51d9a3fae31d8221e9dbb3ce719fefeb48fcfb518e7a9dbc41af3b"
+}

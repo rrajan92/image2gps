@@ -1,0 +1,5 @@
+fit_session,held_out_session,method,metric,lower,upper,min_m,max_m,quantile_band,mean_m,median_m,p90_m,moved,improved,worsened,n
+2026-11-14_cloudy-evening_A,2026-11-19_sunny-afternoon_B,full,none,,,0,,,26.789660075331422,18.32285019670693,52.19690160208981,123,92,31,216
+2026-11-14_cloudy-evening_A,2026-11-19_sunny-afternoon_B,selected_on_other_session,none,,,0,,,26.789660075331422,18.32285019670693,52.19690160208981,123,92,31,216
+2026-11-19_sunny-afternoon_B,2026-11-14_cloudy-evening_A,full,none,,,0,,,28.3380932563603,19.298274652490008,59.937496173556205,224,159,65,368
+2026-11-19_sunny-afternoon_B,2026-11-14_cloudy-evening_A,selected_on_other_session,none,,,0,,,28.3380932563603,19.298274652490008,59.937496173556205,224,159,65,368

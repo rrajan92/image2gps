@@ -110,12 +110,33 @@ def load_or_encode(model, loaders, args, device, split):
     return embeddings
 
 
-def embedding_loader(model, loaders, args, device, *, split):
-    embeddings = load_or_encode(model, loaders, args, device, split)
-    training = split == "training"
+def cached_loader(dataset, embeddings, args, *, training):
     return DataLoader(
-        EmbeddingDataset(loaders[0].dataset, embeddings, args.seed if args.feature_cache_dir is not None else None),
+        EmbeddingDataset(dataset, embeddings, args.seed if args.feature_cache_dir is not None else None),
         batch_size=args.batch_size,
         shuffle=training,
         generator=torch.Generator().manual_seed(args.seed) if training else None,
+    )
+
+
+def embedding_loader(model, loaders, args, device, *, split):
+    embeddings = load_or_encode(model, loaders, args, device, split)
+    return cached_loader(loaders[0].dataset, embeddings, args, training=split == "training")
+
+
+def embedding_subset_loaders(model, source_loaders, train_loader, val_loader, args, device):
+    """Select fold images from the source feature bank with fresh fold targets."""
+    source_indices = {sample.image: i for i, sample in enumerate(source_loaders[0].dataset.samples)}
+    indices = []
+    for loader in (train_loader, val_loader):
+        try:
+            indices.append([source_indices[sample.image] for sample in loader.dataset.samples])
+        except KeyError as error:
+            raise ValueError(f"Fold image {error.args[0]} is outside the source training pool") from error
+    train_indices, val_indices = indices
+    embeddings = load_or_encode(model, source_loaders, args, device, "training")
+    print("Reusing source training embeddings for this fold, with clean views for validation", flush=True)
+    return (
+        cached_loader(train_loader.dataset, embeddings[:, train_indices], args, training=True),
+        cached_loader(val_loader.dataset, embeddings[:1, val_indices], args, training=False),
     )

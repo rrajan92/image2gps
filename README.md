@@ -171,6 +171,66 @@ Zone IDs and centers are derived from training labels. The summary reports held-
 
 Use `--zone-mode soft` with the trainer or the grid experiment to keep the continuous GPS head. The refiner receives the image features and all zone probabilities, and its correction starts at zero. Both training and inference use continuous coordinates. In the experiment, `--hard-zone-reference-run` adds a saved hard-zone model to the comparison.
 
+### Soft 40 m zone loss ablation
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_zone_loss_ablation \
+  --output runs/soft-zone-loss-ablation --workers 2 \
+  --reference-run runs/image2gps-dinov2-zone-soft/zone-40m \
+  --gps-reference-run runs/image2gps-dinov2-opposite-views/gps-only
+```
+
+The default sweep crosses heading weights `0`, `0.05`, `0.1`, `0.25`, `0.5`, and `1.0` with zone cross-entropy weights `0`, `0.1`, `0.25`, and `0.5`. A zone weight of zero disables zone label supervision. The GPS refiner still receives softmax outputs, which can learn through the GPS loss. The runner reuses the frozen DINOv2 feature cache and writes all results and both reference runs to `summary.csv`.
+
+Add `--heading-gem --heading-weights 0.05 --zone-weights 0.25 0.5` to compare a heading head that uses shared CLS, horizontal strips, and GeM. It reuses the same cached embeddings. The test evaluator continues to request GPS predictions only.
+
+Add `--batch-grid-size-m 20 --heading-weights 0.05 --zone-weights 0.25 0.5` to compare location-interleaved batches. The sampling grid is separate from the 40 m prediction grid. Every training image appears once per epoch, and the sampler works with the existing DINOv2 cache.
+
+### Repeated video frame ablation
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_video_thinning \
+  --output runs/video-thinning \
+  --leaderboard-run runs/image2gps-dinov2-zone-soft/zone-40m \
+  --interleaved-reference-run runs/image2gps-dinov2-soft-zone-location-batches/heading-0.05-zone-0.25
+```
+
+The ablation uses 20 m interleaving and samples up to ten video images per recording, 2 m cell, and 30° heading bin each epoch. The video timestamp identifies eligible frames. It changes the selected frames across epochs and keeps all still photos. The training split, GPS transform, 40 m prediction grid, and cached DINOv2 views are shared by all runs. Both arms train for 20 epochs, so the video cap reduces the number of optimizer steps. The summary reports mean, P50, and P90, and the density CSV uses the full training counts to label validation cells.
+
+### Buffered geographic holdouts
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_geographic_holdouts \
+  --output runs/geographic-holdouts \
+  --leaderboard-run runs/image2gps-dinov2-zone-soft/zone-40m \
+  --interleaved-run runs/image2gps-dinov2-soft-zone-location-batches/heading-0.05-zone-0.25
+```
+
+This compares shuffle and 20 m interleaving in three campus blocks while reserving the original session validation split as a separate reference. Each geographic fold holds out complete photo attempts and excludes training photos and video frames within 10 m of the block or any held-out photo. The frozen feature cache supplies clean embeddings for held-out images, and the GPS transform and zone grid are fitted only on the fold's training images. Both samplers use the full eligible fold with no video thinning. The output includes fold manifests, the split audit, and mean, P50, and P90 for each run.
+
+To compare square-root cell balancing on the same splits, run the experiment again with `--balanced-against runs/geographic-holdouts` and a new output directory. The added arm uses `--batch-grid-size-m 20 --balance-location-cells`. It keeps the same number of draws per epoch, gives each cell draws proportional to the square root of its image count, and shuffles and cycles through each cell before repeating its images.
+
+### Cell-weight exponent sweep
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_cell_weight_sweep \
+  --output runs/cell-weight-sweep \
+  --fold-dir runs/image2gps-dinov2-geographic-holdouts \
+  --square-root-run-dir runs/image2gps-dinov2-sqrt-cell-balancing
+```
+
+`--location-balance-exponent` sets how strongly each cell's image count affects its draw quota. An exponent of 0 gives equal cell weights, and 0.5 reproduces `--balance-location-cells`. The sweep compares 0, 0.25, 0.5, and 0.75 on the same session split with three training seeds and fixed cached views. It selects the strongest alternative by average P90 over sparsely sampled validation cells, then compares that exponent with 0.5 on the buffered geographic holdouts at seed 5190.
+
+### GPS correction capacity
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_refiner_capacity \
+  --output runs/refiner-capacity \
+  --baseline-summary runs/image2gps-dinov2-cell-weight-sweep/session_per_seed.csv
+```
+
+This compares the 128-wide baseline against correction heads with hidden widths of 64, 256, or two layers of 128. Use `--zone-refiner-widths 128 128` with the trainer for the two-layer head. All models use the same 40 m soft zones, square-root cell balancing, and frozen feature cache. The CSVs report mean, P50, and P90 across three seeds and by training density.
+
 ### Predicted yaw as an input to GPS
 
 ```sh

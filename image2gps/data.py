@@ -27,9 +27,11 @@ class Sample:
     split_group: str = ""
     train_only: bool = False
     split: str = ""
+    is_video_frame: bool = False
 
 
-def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
+def read_manifest(path: Path, *, require_heading: bool, image_root: Path | None = None) -> list[Sample]:
+    image_root = path.parent if image_root is None else image_root
     samples = []
     with path.open(encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
@@ -68,13 +70,14 @@ def read_manifest(path: Path, *, require_heading: bool) -> list[Sample]:
                     if train_only == "true" and split == "validation":
                         raise ValueError("train-only samples cannot be assigned to validation")
                     samples.append(Sample(
-                        path.parent / relative, name, gps, (sine / norm, cosine / norm),
+                        image_root / relative, name, gps, (sine / norm, cosine / norm),
                         recording, timestamp, row.get("split_group") or recording,
                         train_only=train_only == "true",
                         split=split,
+                        is_video_frame=bool((row.get("video_pts_ns") or "").strip()),
                     ))
                 else:
-                    samples.append(Sample(path.parent / relative, name, gps))
+                    samples.append(Sample(image_root / relative, name, gps))
             except (TypeError, ValueError) as error:
                 raise ValueError(f"{path}:{reader.line_num}: {error}") from error
     if not samples:

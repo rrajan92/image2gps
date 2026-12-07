@@ -27,6 +27,8 @@ def reference_model(checkpoint):
             shared_residual=info.get("shared_residual", False),
             gps_correction=info.get("gps_correction", "none"),
             zone_grid=info.get("zone_grid"),
+            zone_refiner_widths=info.get("zone_refiner_widths", (128,)),
+            heading_gem=info.get("heading_gem", False),
         )
     elif info["backbone"] == "resnet18":
         model = ImageGPSModel(pretrained=False)

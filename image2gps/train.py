@@ -13,7 +13,9 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from .data import GPSFrame, ImageGPSDataset, distance_m, read_manifest, split_training
-from .features import embedding_loader
+from .features import embedding_loader, embedding_subset_loaders
+from .location_batches import location_batches
+from .metrics import format_gps_metrics
 from .model import DINO_GPS_CORRECTIONS, DINO_POOLING, Dinov2ImageGPSModel, ImageGPSModel
 from .pairs import pair_consistency, paired_batches
 from .zones import make_zone_grid, zone_loss, zone_targets
@@ -38,6 +40,7 @@ def run_epoch(model, loader, gps_frame, device, *, heading_weight, supervised, o
     with_heading = supervised and heading_weight > 0
     model.train(training)
     total_loss = 0.0
+    supervised_count = 0
     predictions = []
     heading_errors = []
     origin_errors = []
@@ -67,6 +70,7 @@ def run_epoch(model, loader, gps_frame, device, *, heading_weight, supervised, o
                 if pair_weight:
                     loss = loss + pair_weight * pair_consistency(outputs["position"], batch["pair_indices"])
                 total_loss += loss.detach().item() * len(inputs)
+                supervised_count += len(inputs)
             if training:
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0, error_if_nonfinite=True)
@@ -121,7 +125,7 @@ def run_epoch(model, loader, gps_frame, device, *, heading_weight, supervised, o
 
     metrics = {}
     if supervised:
-        metrics["loss"] = total_loss / len(loader.dataset)
+        metrics["loss"] = total_loss / supervised_count
     if predictions:
         distances = [row["error_m"] for row in predictions]
         metrics.update(
@@ -146,7 +150,7 @@ def write_predictions(path, rows):
 
 
 def fit(args, device, output):
-    samples = read_manifest(args.data_dir / "train.csv", require_heading=True)
+    samples = read_manifest(args.train_manifest, require_heading=True, image_root=args.data_dir)
     training, validation = split_training(samples, args.val_fraction, args.val_gap_seconds, args.seed)
     gps_frame = GPSFrame.fit(training)
     zone_grid = (
@@ -158,7 +162,8 @@ def fit(args, device, output):
     model = (
         Dinov2ImageGPSModel(
             pooling=args.dino_pooling, shared_residual=args.shared_residual, gps_correction=args.gps_correction,
-            zone_grid=zone_grid,
+            zone_grid=zone_grid, heading_gem=args.heading_gem,
+            zone_refiner_widths=args.zone_refiner_widths or (128,),
         )
         if args.backbone == "dinov2-small"
         else ImageGPSModel(fine_tune=args.fine_tune, fine_tune_layer3=args.fine_tune_layer3)
@@ -171,12 +176,14 @@ def fit(args, device, output):
     if isinstance(model, Dinov2ImageGPSModel):
         model_info["backbone_config"] = model.backbone.config.to_dict()
         model_info["dino_pooling"] = model.pooling
+        model_info["heading_gem"] = args.heading_gem
         model_info["contiguous_pooling"] = model.contiguous_pooling
         model_info["shared_residual"] = args.shared_residual
         model_info["gps_correction"] = args.gps_correction
         model_info["training_views_per_image"] = 3
         if zone_grid is not None:
             model_info["zone_grid"] = zone_grid
+            model_info["zone_refiner_widths"] = model.zone_refiner_widths
     heads = [
         parameter
         for name, parameter in model.named_parameters()
@@ -209,7 +216,15 @@ def fit(args, device, output):
         f"{model_info['total_parameters']:,} parameters trainable",
         flush=True,
     )
-    if isinstance(model, Dinov2ImageGPSModel):
+    if args.reuse_training_cache:
+        source = read_manifest(args.data_dir / "train.csv", require_heading=True)
+        source_training, _ = split_training(source, args.val_fraction, args.val_gap_seconds, args.seed)
+        clean = make_loader(source_training, gps_frame, args, device)
+        augmented = make_loader(source_training, gps_frame, args, device, training=True)
+        train_loader, val_loader = embedding_subset_loaders(
+            model, (clean, augmented, augmented), train_loader, val_loader, args, device,
+        )
+    elif isinstance(model, Dinov2ImageGPSModel):
         clean_loader = make_loader(training, gps_frame, args, device)
         train_loader = embedding_loader(
             model, (clean_loader, train_loader, train_loader), args, device, split="training"
@@ -218,6 +233,8 @@ def fit(args, device, output):
         val_loader = embedding_loader(model, (val_loader,), args, device, split="validation")
     if args.pair_batches:
         train_loader = paired_batches(train_loader, training, args)
+    elif args.batch_grid_size_m is not None:
+        train_loader = location_batches(train_loader, training, gps_frame, args)
 
     best_score = math.inf
     history = []
@@ -235,7 +252,7 @@ def fit(args, device, output):
         history.append({"epoch": epoch, "train": train_metrics, "validation": val_metrics})
         summary = (
             f"Epoch {epoch:02d}  train {train_metrics['loss']:.4f}  val {val_metrics['loss']:.4f}  "
-            f"val GPS {val_metrics['location_mean_m']:.1f} m"
+            f"val GPS {format_gps_metrics(val_metrics, digits=1)}"
         )
         if "heading_mae_deg" in val_metrics:
             summary += f"  val heading {val_metrics['heading_mae_deg']:.1f}°"
@@ -254,6 +271,11 @@ def fit(args, device, output):
                     "heading_weight": args.heading_weight,
                     "checkpoint_metric": args.checkpoint_metric,
                     "pair_batches": args.pair_batches,
+                    "batch_grid_size_m": args.batch_grid_size_m,
+                    "balance_location_cells": args.location_balance_exponent is not None,
+                    "location_balance_exponent": args.location_balance_exponent,
+                    "video_view_cap": args.video_view_cap,
+                    "training_seed": args.training_seed,
                     "pair_weight": args.pair_weight,
                     "zone_loss_weight": args.zone_loss_weight,
                     "learning_rates": learning_rates,
@@ -269,7 +291,7 @@ def evaluate_checkpoint(checkpoint_path, args, device, *, validation=False):
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     gps_frame = GPSFrame(**checkpoint["gps_frame"])
     if validation:
-        samples = read_manifest(args.data_dir / "train.csv", require_heading=True)
+        samples = read_manifest(args.train_manifest, require_heading=True, image_root=args.data_dir)
         if validation_images := checkpoint.get("validation_images"):
             by_name = {sample.name: sample for sample in samples}
             if missing := set(validation_images).difference(by_name):
@@ -298,6 +320,8 @@ def evaluate_checkpoint(checkpoint_path, args, device, *, validation=False):
             shared_residual=model_info.get("shared_residual", False),
             gps_correction=model_info.get("gps_correction", "none"),
             zone_grid=model_info.get("zone_grid"),
+            zone_refiner_widths=model_info.get("zone_refiner_widths", (128,)),
+            heading_gem=model_info.get("heading_gem", False),
         )
         if model_info.get("backbone") == "dinov2-small"
         else ImageGPSModel(pretrained=False)
@@ -323,11 +347,14 @@ def positive_float(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("data/processed"))
+    parser.add_argument("--train-manifest", type=Path, help="override the labeled split, with images relative to --data-dir")
     parser.add_argument("--output", type=Path, default=Path("runs/image2gps"))
     parser.add_argument("--epochs", type=int, default=20)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=5190)
+    parser.add_argument("--training-seed", type=int,
+                        help="override model and location sampler RNG while keeping the split and cached views")
     parser.add_argument("--device", choices=("auto", "cpu", "mps", "cuda"), default="auto")
     parser.add_argument("--lr", type=positive_float, default=1e-3)
     parser.add_argument("--backbone", choices=("resnet18", "dinov2-small"), default="resnet18")
@@ -339,13 +366,30 @@ def main():
                         help="add a GPS correction, including yaw-conditioned CLS + GeM fusion")
     parser.add_argument("--heading-weight", type=float, default=1.0,
                         help="heading loss weight, or 0 for GPS-only training")
+    parser.add_argument("--heading-gem", action="store_true",
+                        help="add global GeM features to the DINOv2 heading head")
     parser.add_argument("--checkpoint-metric", choices=("loss", "location_mean_m"), default="loss")
     parser.add_argument("--zone-size-m", type=positive_float, help="local GPS grid cell width in meters")
+    parser.add_argument("--zone-refiner-widths", type=int, nargs="+",
+                        help="hidden widths for the zone GPS correction MLP (default: 128)")
     parser.add_argument("--zone-mode", choices=("hard", "soft"), default="hard",
                         help="anchor GPS to the top zone or use all zone probabilities in a continuous refinement")
-    parser.add_argument("--zone-loss-weight", type=positive_float, default=0.25)
+    parser.add_argument("--zone-loss-weight", type=float, default=0.25,
+                        help="zone cross-entropy weight, or 0 to disable zone supervision")
     parser.add_argument("--feature-cache-dir", type=Path, help="reuse frozen DINOv2 embeddings across runs")
-    parser.add_argument("--pair-batches", action="store_true", help="keep opposite-facing photos together in batches")
+    parser.add_argument("--reuse-training-cache", action="store_true",
+                        help="draw fold embeddings from the original training pool in --data-dir")
+    batching = parser.add_mutually_exclusive_group()
+    batching.add_argument("--pair-batches", action="store_true", help="keep opposite-facing photos together in batches")
+    batching.add_argument("--batch-grid-size-m", type=positive_float,
+                          help="interleave training images from this local GPS grid")
+    balance = parser.add_mutually_exclusive_group()
+    balance.add_argument("--location-balance-exponent", type=float,
+                         help="allocate interleaved draws by image count raised to this power (0 to 1)")
+    balance.add_argument("--balance-location-cells", action="store_const", const=0.5,
+                         dest="location_balance_exponent", help="use square-root cell weights")
+    parser.add_argument("--video-view-cap", type=int,
+                        help="limit video frames per recording, 2 m cell, and 30-degree heading bin each epoch")
     parser.add_argument("--pair-weight", type=float, default=0.0, help="weight on GPS consistency within each pair")
     parser.add_argument("--val-fraction", type=positive_float, default=0.2)
     parser.add_argument("--val-gap-seconds", type=float, default=5.0)
@@ -356,8 +400,18 @@ def main():
     parser.add_argument("--validation", action="store_true", help="with --evaluate, export the held-out validation fold")
     args = parser.parse_args()
 
+    if args.reuse_training_cache and (
+        args.train_manifest is None or args.feature_cache_dir is None
+        or args.backbone != "dinov2-small" or args.evaluate
+    ):
+        parser.error("--reuse-training-cache requires DINOv2 training with --train-manifest and --feature-cache-dir")
+    if args.train_manifest is None:
+        args.train_manifest = args.data_dir / "train.csv"
     if args.dino_pooling != "quadrants" and args.backbone != "dinov2-small":
         parser.error("--dino-pooling requires --backbone dinov2-small")
+    if args.heading_gem and (args.backbone != "dinov2-small" or args.dino_pooling == "quadrants"
+                             or not args.heading_weight or args.evaluate):
+        parser.error("--heading-gem requires supervised DINOv2 heading training with GeM pooling")
     if args.shared_residual and args.backbone != "dinov2-small":
         parser.error("--shared-residual requires --backbone dinov2-small")
     if args.gps_correction != "none" and args.backbone != "dinov2-small":
@@ -367,18 +421,33 @@ def main():
         parser.error("--zone-size-m requires DINOv2 training with GeM pooling and standard GPS features")
     if args.zone_mode == "soft" and args.zone_size_m is None:
         parser.error("--zone-mode soft requires --zone-size-m")
+    if args.zone_refiner_widths is not None and (
+        args.zone_size_m is None or any(width < 1 for width in args.zone_refiner_widths)
+    ):
+        parser.error("--zone-refiner-widths requires --zone-size-m and positive widths")
     if args.backbone == "dinov2-small" and (args.fine_tune or args.fine_tune_layer3):
         parser.error("ResNet fine-tuning options require --backbone resnet18")
     if args.validation and not args.evaluate:
         parser.error("--validation requires --evaluate")
     if not math.isfinite(args.heading_weight) or args.heading_weight < 0:
         parser.error("--heading-weight must be finite and nonnegative")
+    if not math.isfinite(args.zone_loss_weight) or args.zone_loss_weight < 0:
+        parser.error("--zone-loss-weight must be finite and nonnegative")
     if not args.evaluate and args.gps_correction in ("yaw", "strips-yaw", "strips-film", "fusion-film") and not args.heading_weight:
         parser.error("Yaw conditioning requires a positive --heading-weight")
     if not math.isfinite(args.pair_weight) or args.pair_weight < 0 or (args.pair_weight and not args.pair_batches):
         parser.error("--pair-weight must be finite and nonnegative. A positive weight requires --pair-batches.")
     if args.pair_batches and args.evaluate:
         parser.error("--pair-batches applies to training")
+    if args.batch_grid_size_m is not None and args.evaluate:
+        parser.error("--batch-grid-size-m applies to training")
+    if args.location_balance_exponent is not None:
+        if not 0 <= args.location_balance_exponent <= 1:
+            parser.error("--location-balance-exponent must be between 0 and 1")
+        if args.batch_grid_size_m is None or args.video_view_cap is not None:
+            parser.error("location balancing requires --batch-grid-size-m and no video view cap")
+    if args.video_view_cap is not None and (args.batch_grid_size_m is None or args.video_view_cap < 1):
+        parser.error("--video-view-cap requires --batch-grid-size-m and a positive frame limit")
     if args.epochs < 1 or args.batch_size < 1 or args.workers < 0:
         parser.error("epochs and batch size must be positive, and workers must be nonnegative")
     if args.val_fraction >= 1 or not math.isfinite(args.val_gap_seconds) or args.val_gap_seconds < 0:
@@ -390,7 +459,9 @@ def main():
         elif torch.backends.mps.is_available():
             args.device = "mps"
     device = torch.device(args.device)
-    torch.manual_seed(args.seed)
+    if args.training_seed is None:
+        args.training_seed = args.seed
+    torch.manual_seed(args.training_seed)
 
     try:
         args.output.mkdir(parents=True, exist_ok=True)
@@ -407,6 +478,13 @@ def main():
             "checkpoint_metric": checkpoint.get("checkpoint_metric", "loss"),
             "heading_weight": checkpoint.get("heading_weight", args.heading_weight),
             "pair_batches": checkpoint.get("pair_batches", False),
+            "batch_grid_size_m": checkpoint.get("batch_grid_size_m"),
+            "balance_location_cells": checkpoint.get("balance_location_cells", False),
+            "location_balance_exponent": checkpoint.get(
+                "location_balance_exponent", 0.5 if checkpoint.get("balance_location_cells") else None,
+            ),
+            "video_view_cap": checkpoint.get("video_view_cap"),
+            "training_seed": checkpoint.get("training_seed"),
             "pair_weight": checkpoint.get("pair_weight", 0.0),
             "zone_loss_weight": checkpoint.get("zone_loss_weight"),
             "validation": checkpoint["validation"],
@@ -421,8 +499,7 @@ def main():
             json.dump(report, output, indent=2, allow_nan=False)
             output.write("\n")
         summary = (
-            f"Selected epoch {checkpoint['epoch']}  {split} GPS mean {metrics['location_mean_m']:.1f} m  "
-            f"median {metrics['location_median_m']:.1f} m  "
+            f"Selected epoch {checkpoint['epoch']}  {split} GPS {format_gps_metrics(metrics, digits=1)}  "
             f"train-origin baseline mean {metrics['origin_baseline_mean_m']:.1f} m"
         )
         if "heading_mae_deg" in metrics:

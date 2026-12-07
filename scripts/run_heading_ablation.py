@@ -65,17 +65,23 @@ def main():
             "heading_weight": weight,
             "best_epoch": report["best_epoch"],
             "validation_gps_mean_m": report["validation"]["location_mean_m"],
+            "validation_gps_p50_m": report["validation"]["location_median_m"],
+            "validation_gps_p90_m": report["validation"]["location_p90_m"],
             "validation_heading_mae_deg": report["validation"].get("heading_mae_deg"),
             "test_gps_mean_m": report["test"]["location_mean_m"],
+            "test_gps_p50_m": report["test"]["location_median_m"],
+            "test_gps_p90_m": report["test"]["location_p90_m"],
         })
 
     with (args.output / "summary.csv").open("w", encoding="utf-8", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=list(summary[0]))
         writer.writeheader()
         writer.writerows(summary)
-    print("\nHeading weight    Validation GPS (m)    Test GPS (m)")
+    print("\nHeading weight    Validation mean/P50/P90 (m)    Local test mean/P50/P90 (m)")
     for row in summary:
-        print(f"{row['heading_weight']:14g} {row['validation_gps_mean_m']:21.2f} {row['test_gps_mean_m']:15.2f}")
+        validation = " / ".join(f"{row[f'validation_gps_{metric}_m']:.2f}" for metric in ("mean", "p50", "p90"))
+        test = " / ".join(f"{row[f'test_gps_{metric}_m']:.2f}" for metric in ("mean", "p50", "p90"))
+        print(f"{row['heading_weight']:14g}    {validation:28}    {test}")
 
 
 if __name__ == "__main__":

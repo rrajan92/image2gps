@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from image2gps.data import read_manifest, split_training
+from image2gps.metrics import format_gps_comparison, gps_summary_fields
 from image2gps.model import DINO_GPS_CORRECTIONS
 from image2gps.pairs import opposite_view_pairs
 from scripts.run_opposite_view_experiment import pair_separation
@@ -20,13 +21,14 @@ def summarize_run(name, output, validation, pairs):
     return {
         "run": name,
         "heading_weight": report["heading_weight"],
+        "heading_gem": report["model"].get("heading_gem", False),
+        "batch_grid_size_m": report.get("batch_grid_size_m"),
         "best_epoch": report["best_epoch"],
-        "validation_gps_mean_m": report["validation"]["location_mean_m"],
+        **gps_summary_fields(report),
         "validation_heading_mae_deg": report["validation"].get("heading_mae_deg"),
         "validation_pair_count": len(pairs),
         "validation_pair_separation_mean_m": mean_gap,
         "validation_pair_separation_median_m": median_gap,
-        "test_gps_mean_m": report["test"]["location_mean_m"],
         "checkpoint": str(output / "checkpoint.pt"),
     }
 
@@ -93,9 +95,8 @@ def main():
         writer.writerows(summary)
     for row in summary:
         print(
-            f"{row['run']}: validation GPS {row['validation_gps_mean_m']:.2f} m, "
-            f"opposite-view gap {row['validation_pair_separation_mean_m']:.2f} m, "
-            f"test GPS {row['test_gps_mean_m']:.2f} m",
+            f"{row['run']}: {format_gps_comparison(row)} | "
+            f"opposite-view gap {row['validation_pair_separation_mean_m']:.2f} m",
             flush=True,
         )
 

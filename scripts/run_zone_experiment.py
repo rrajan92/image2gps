@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from image2gps.data import read_manifest, split_training
+from image2gps.metrics import format_gps_comparison
 from image2gps.pairs import opposite_view_pairs
 from scripts.run_yaw_conditioning import summarize_run
 
@@ -38,6 +39,7 @@ def summarize(output, sizes, data_dir, seed, references):
             row.update(
                 zone_size_m=grid["size_m"], training_zones=len(grid["cells"]),
                 zone_mode=grid.get("mode", "hard"),
+                zone_loss_weight=report["zone_loss_weight"],
                 validation_zone_coverage=report["validation"]["zone_coverage"],
                 validation_zone_accuracy=report["validation"]["zone_accuracy"],
             )
@@ -99,8 +101,7 @@ def main():
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"error: {error}\n")
     for row in rows:
-        print(f"{row['run']}: validation GPS {row['validation_gps_mean_m']:.2f} m, "
-              f"test GPS {row['test_gps_mean_m']:.2f} m")
+        print(f"{row['run']}: {format_gps_comparison(row)}")
 
 
 if __name__ == "__main__":

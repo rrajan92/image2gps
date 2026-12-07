@@ -49,7 +49,8 @@ DINO_GPS_CORRECTIONS = ("none", "yaw", "strips", "strips-yaw", "strips-film", "f
 
 class Dinov2ImageGPSModel(nn.Module):
     def __init__(self, *, config=None, pooling="quadrants", contiguous_pooling=True,
-                 shared_residual=False, gps_correction="none", zone_grid=None):
+                 shared_residual=False, gps_correction="none", zone_grid=None, heading_gem=False,
+                 zone_refiner_widths=(128,)):
         super().__init__()
         if pooling not in DINO_POOLING:
             raise ValueError(f"Unsupported DINOv2 pooling: {pooling!r}")
@@ -61,6 +62,8 @@ class Dinov2ImageGPSModel(nn.Module):
             raise ValueError("Fused GPS correction requires DINOv2 GeM features")
         if zone_grid is not None and (pooling == "quadrants" or gps_correction != "none"):
             raise ValueError("Zone prediction requires GeM pooling with no GPS correction")
+        if heading_gem and pooling == "quadrants":
+            raise ValueError("Heading GeM requires GeM pooling")
         self.pooling = pooling
         self.contiguous_pooling = contiguous_pooling
         self.gps_correction = gps_correction
@@ -80,6 +83,10 @@ class Dinov2ImageGPSModel(nn.Module):
         self.location = nn.Linear(256, 2)
         self.heading_spatial = projection(4 * self.hidden_size, 128)
         self.heading = nn.Linear(256 + 128, 2)
+        self.register_parameter(
+            "heading_gem_weight",
+            nn.Parameter(torch.zeros(2, self.hidden_size)) if heading_gem else None,
+        )
         self.register_parameter(
             "location_gem_weight",
             nn.Parameter(torch.zeros(2, self.hidden_size)) if pooling != "quadrants" else None,
@@ -131,9 +138,15 @@ class Dinov2ImageGPSModel(nn.Module):
             rng_state = torch.get_rng_state() if self.zone_mode == "soft" else None
             width = 256 + self.hidden_size
             self.zone_classifier = nn.Linear(width, len(cells))
-            self.zone_refiner = nn.Sequential(
-                nn.Linear(width + len(cells), 128), nn.LayerNorm(128), nn.GELU(), nn.Linear(128, 2),
-            )
+            self.zone_refiner_widths = tuple(zone_refiner_widths)
+            if not self.zone_refiner_widths or any(size < 1 for size in self.zone_refiner_widths):
+                raise ValueError("Zone refiner requires positive hidden widths")
+            layers = []
+            input_width = width + len(cells)
+            for hidden_width in self.zone_refiner_widths:
+                layers.extend((nn.Linear(input_width, hidden_width), nn.LayerNorm(hidden_width), nn.GELU()))
+                input_width = hidden_width
+            self.zone_refiner = nn.Sequential(*layers, nn.Linear(input_width, 2))
             if rng_state is not None:
                 torch.set_rng_state(rng_state)
                 nn.init.zeros_(self.zone_refiner[-1].weight)
@@ -167,15 +180,18 @@ class Dinov2ImageGPSModel(nn.Module):
         if self.shared_residual is not None:
             shared = shared + self.shared_residual(shared)
         spatial_features = embeddings[:, self.hidden_size:spatial_end]
+        gem = embeddings[:, spatial_end:]
         yaw_conditioned = self.gps_correction in ("yaw", "strips-yaw", "strips-film", "fusion-film")
         if include_heading or yaw_conditioned:
             spatial = self.heading_spatial(spatial_features)
             heading = self.heading(torch.cat((shared, spatial), dim=1))
+            if self.heading_gem_weight is not None:
+                # Equivalent to appending GeM to the heading input with zero-initialized columns.
+                heading = heading + F.linear(gem, self.heading_gem_weight)
         yaw = F.normalize(heading.detach(), dim=1) if yaw_conditioned else None
         gps_features = shared
         if self.gps_correction == "yaw":
             gps_features = shared * (1 + F.linear(yaw, self.gps_yaw_gain))
-        gem = embeddings[:, spatial_end:]
         fused = None
         if self.gps_correction.startswith("fusion"):
             fused = torch.cat((gps_features, gem), dim=1)

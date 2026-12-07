@@ -20,12 +20,14 @@ def zone_targets(positions, cells, width):
 
 
 def zone_loss(model, outputs, targets, indices, covered, weight, *, training):
-    classification = F.cross_entropy(outputs["zone_logits"], indices, reduction="none")
-    classification = (classification * covered).sum() / covered.sum().clamp_min(1)
     if training and model.zone_mode == "hard":
         # Fit the local offset relative to the observed cell during training.
         local_prediction = model.zone_centers[indices] + outputs["zone_offset"]
         regression = F.smooth_l1_loss(local_prediction, targets)
     else:
         regression = F.smooth_l1_loss(outputs["position"], targets)
+    if not weight:
+        return regression
+    classification = F.cross_entropy(outputs["zone_logits"], indices, reduction="none")
+    classification = (classification * covered).sum() / covered.sum().clamp_min(1)
     return regression + weight * classification

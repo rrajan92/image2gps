@@ -127,16 +127,17 @@ def embedding_loader(model, loaders, args, device, *, split):
 def embedding_subset_loaders(model, source_loaders, train_loader, val_loader, args, device):
     """Select fold images from the source feature bank with fresh fold targets."""
     source_indices = {sample.image: i for i, sample in enumerate(source_loaders[0].dataset.samples)}
-    indices = []
-    for loader in (train_loader, val_loader):
-        try:
-            indices.append([source_indices[sample.image] for sample in loader.dataset.samples])
-        except KeyError as error:
-            raise ValueError(f"Fold image {error.args[0]} is outside the source training pool") from error
-    train_indices, val_indices = indices
+    try:
+        train_indices = [source_indices[sample.image] for sample in train_loader.dataset.samples]
+    except KeyError as error:
+        raise ValueError(f"Fold image {error.args[0]} is outside the source training pool") from error
     embeddings = load_or_encode(model, source_loaders, args, device, "training")
-    print("Reusing source training embeddings for this fold, with clean views for validation", flush=True)
-    return (
-        cached_loader(train_loader.dataset, embeddings[:, train_indices], args, training=True),
-        cached_loader(val_loader.dataset, embeddings[:1, val_indices], args, training=False),
-    )
+    train_cached = cached_loader(train_loader.dataset, embeddings[:, train_indices], args, training=True)
+    if all(sample.image in source_indices for sample in val_loader.dataset.samples):
+        val_indices = [source_indices[sample.image] for sample in val_loader.dataset.samples]
+        print("Reusing source training embeddings for this fold, with clean views for validation", flush=True)
+        return train_cached, cached_loader(val_loader.dataset, embeddings[:1, val_indices], args, training=False)
+    # The fold keeps the original validation split (e.g. training photos removed from the fold):
+    # reuse its own validation cache instead of the training pool.
+    print("Reusing source training embeddings for this fold; validation uses its own cache", flush=True)
+    return train_cached, embedding_loader(model, (val_loader,), args, device, split="validation")

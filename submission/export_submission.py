@@ -54,7 +54,9 @@ def import_file(path, module_name):
     return module
 
 
-def build_sources(checkpoint):
+def build_sources(checkpoint, adapter="model_adapter.py", extra_constants=""):
+    """Build model.py and preprocess.py sources. The retrieval exporter passes its own
+    adapter and constants; the defaults reproduce the original regression bundle."""
     info = checkpoint["model_info"]
     backbone = info["backbone"]
     upstream_model = (REPO / "image2gps/model.py").read_text(encoding="utf-8")
@@ -108,8 +110,8 @@ from torchvision.models import resnet18, ResNet18_Weights
 """ + "\n\n".join((
         native, core, gps,
         f"SubmissionBackbone = {base_class}\nMODEL_KWARGS = {pformat(kwargs)}\n"
-        f"GPS_FRAME = {pformat(checkpoint['gps_frame'])}",
-        (HERE / "model_adapter.py").read_text(encoding="utf-8"),
+        f"GPS_FRAME = {pformat(checkpoint['gps_frame'])}" + extra_constants,
+        (HERE / adapter).read_text(encoding="utf-8"),
     ))
     preprocess = header + """
 import csv

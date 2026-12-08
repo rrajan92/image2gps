@@ -231,6 +231,42 @@ HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_refiner_capacit
 
 This compares the 128-wide baseline against correction heads with hidden widths of 64, 256, or two layers of 128. Use `--zone-refiner-widths 128 128` with the trainer for the two-layer head. All models use the same 40 m soft zones, square-root cell balancing, and frozen feature cache. The CSVs report mean, P50, and P90 across three seeds and by training density.
 
+### Heading-aware retrieval
+
+```sh
+.venv/bin/python -m scripts.run_heading_retrieval \
+  --checkpoint runs/image2gps-dinov2-sqrt-cell-balancing/session-sqrt-balanced/checkpoint.pt \
+  --output runs/heading-retrieval
+```
+
+The diagnostic uses the clean cached CLS and GeM features to build directional prototypes from training images in 10 m anchors and eight compass bins. Visual similarity picks the same five anchors for each variant. The heading variants add a soft cosine agreement score. The blend uses the incumbent GPS prediction and gives retrieval more weight when the visual candidates agree spatially. Validation includes a true-heading diagnostic. Local test predictions use only the image and its model-predicted heading. The summary reports GPS mean, P50, and P90 by training density and the separation between opposite-facing predictions.
+
+### Retrieval confidence after heading reranking
+
+```sh
+.venv/bin/python -m scripts.run_retrieval_gate \
+  --checkpoint runs/image2gps-dinov2-sqrt-cell-balancing/session-sqrt-balanced/checkpoint.pt \
+  --output runs/retrieval-gate
+```
+
+Compare blend confidence measured before and after heading reranking with the same retrieval predictions. The gate limits retrieval weight using the spatial spread among candidates. For each validation session, the calibrated gate selects the cutoff radius and weight cap using only other validation sessions. For local test it uses a fit from both validation sessions. The output includes the chosen settings, per-image retrieval weights, and performance on the incumbent's worst validation decile.
+
+Export the final gate fitted on both sessions with `python -m scripts.export_retrieval_submission`. Pass the same `--checkpoint`, the experiment directory as `--gate-run`, and a new `--output`. The ZIP contains the standalone model and preprocessing files plus weights with the training prototypes embedded. The exported prediction CSVs use the final gate for both splits, so validation predictions differ from the cross-session evaluation.
+
+For the image-shortlist variant, pass its experiment directory as `--gate-run` and the prototype-only submission directory as `--image-shortlist-against`. This embeds the training image descriptors as well as the prototypes. Individual images choose the candidate anchors, and heading-aware prototypes still score those anchors.
+
+### Spatial GPS attention
+
+```sh
+HF_HOME="$PWD/data/.huggingface" .venv/bin/python -m scripts.run_spatial_attention \
+  --output runs/spatial-attention \
+  --baseline-summary runs/image2gps-dinov2-cell-weight-sweep/session_per_seed.csv
+```
+
+The experiment uses the three square-root-balanced checkpoints as starting points. It compares ten more epochs of the existing head at a learning rate of 0.0003 with an equally trained visual attention variant and a heading-conditioned variant. Both attention heads add a zero-initialized GPS correction over a 4×4 feature grid. The heading-conditioned query uses the predicted yaw, and the GPS loss does not backpropagate through that yaw. The attention variants share a separate feature cache, and the original pooled cache remains usable.
+
+Use `--from-scratch` and a new output directory to train both attention variants from fresh heads for 20 epochs at a learning rate of 0.001. The reference is the original three-seed training run with the same schedule and frozen DINOv2 backbone.
+
 ### Predicted yaw as an input to GPS
 
 ```sh

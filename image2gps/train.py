@@ -16,7 +16,7 @@ from .data import GPSFrame, ImageGPSDataset, distance_m, read_manifest, split_tr
 from .features import embedding_loader, embedding_subset_loaders
 from .location_batches import location_batches
 from .metrics import format_gps_metrics
-from .model import DINO_GPS_CORRECTIONS, DINO_POOLING, Dinov2ImageGPSModel, ImageGPSModel
+from .model import DINO_GPS_CORRECTIONS, DINO_POOLING, Dinov2ImageGPSModel, ImageGPSModel, make_dinov2_model
 from .pairs import pair_consistency, paired_batches
 from .zones import make_zone_grid, zone_loss, zone_targets
 
@@ -159,15 +159,29 @@ def fit(args, device, output):
     )
     train_loader = make_loader(training, gps_frame, args, device, training=True)
     val_loader = make_loader(validation, gps_frame, args, device)
+    start = torch.load(args.warm_start, map_location="cpu", weights_only=True) if args.warm_start else None
     model = (
-        Dinov2ImageGPSModel(
+        make_dinov2_model(
+            config=start["model_info"]["backbone_config"] if start else None,
             pooling=args.dino_pooling, shared_residual=args.shared_residual, gps_correction=args.gps_correction,
-            zone_grid=zone_grid, heading_gem=args.heading_gem,
+            zone_grid=zone_grid, heading_gem=args.heading_gem, spatial_attention=args.spatial_attention,
             zone_refiner_widths=args.zone_refiner_widths or (128,),
         )
         if args.backbone == "dinov2-small"
         else ImageGPSModel(fine_tune=args.fine_tune, fine_tune_layer3=args.fine_tune_layer3)
-    ).to(device)
+    )
+    if start is not None:
+        if start["validation_images"] != [sample.name for sample in validation] or any(
+            not math.isclose(value, start["gps_frame"][key], abs_tol=1e-8, rel_tol=1e-9)
+            for key, value in asdict(gps_frame).items()
+        ) or start["model_info"].get("zone_grid") != zone_grid:
+            raise ValueError("Warm starting requires the original validation split, GPS frame, and zone grid")
+        loaded = model.load_state_dict(start["model"], strict=False)
+        if loaded.unexpected_keys or any(not key.startswith("spatial_attention.") for key in loaded.missing_keys):
+            raise ValueError("Warm-start weights do not match the model's existing layers")
+        print(f"Warm start from {args.warm_start} at epoch {start['epoch']}", flush=True)
+        del start
+    model = model.to(device)
     model_info = {
         "backbone": args.backbone,
         "trainable_parameters": sum(p.numel() for p in model.parameters() if p.requires_grad),
@@ -180,6 +194,7 @@ def fit(args, device, output):
         model_info["contiguous_pooling"] = model.contiguous_pooling
         model_info["shared_residual"] = args.shared_residual
         model_info["gps_correction"] = args.gps_correction
+        model_info["spatial_attention"] = args.spatial_attention
         model_info["training_views_per_image"] = 3
         if zone_grid is not None:
             model_info["zone_grid"] = zone_grid
@@ -276,6 +291,7 @@ def fit(args, device, output):
                     "location_balance_exponent": args.location_balance_exponent,
                     "video_view_cap": args.video_view_cap,
                     "training_seed": args.training_seed,
+                    "warm_start": str(args.warm_start) if args.warm_start else None,
                     "pair_weight": args.pair_weight,
                     "zone_loss_weight": args.zone_loss_weight,
                     "learning_rates": learning_rates,
@@ -313,7 +329,7 @@ def evaluate_checkpoint(checkpoint_path, args, device, *, validation=False):
     loader = make_loader(samples, gps_frame, args, device)
     model_info = checkpoint.get("model_info", {})
     model = (
-        Dinov2ImageGPSModel(
+        make_dinov2_model(
             config=model_info["backbone_config"],
             pooling=model_info.get("dino_pooling", "quadrants"),
             contiguous_pooling=model_info.get("contiguous_pooling", False),
@@ -322,6 +338,7 @@ def evaluate_checkpoint(checkpoint_path, args, device, *, validation=False):
             zone_grid=model_info.get("zone_grid"),
             zone_refiner_widths=model_info.get("zone_refiner_widths", (128,)),
             heading_gem=model_info.get("heading_gem", False),
+            spatial_attention=model_info.get("spatial_attention", "none"),
         )
         if model_info.get("backbone") == "dinov2-small"
         else ImageGPSModel(pretrained=False)
@@ -364,6 +381,9 @@ def main():
                         help="add a 256-wide residual block to the shared DINOv2 projection")
     parser.add_argument("--gps-correction", choices=DINO_GPS_CORRECTIONS, default="none",
                         help="add a GPS correction, including yaw-conditioned CLS + GeM fusion")
+    parser.add_argument("--spatial-attention", choices=("none", "visual", "heading"), default="none",
+                        help="add a correction that attends over a 4x4 DINOv2 feature grid")
+    parser.add_argument("--warm-start", type=Path, help="start with existing DINOv2 model weights and a fresh optimizer")
     parser.add_argument("--heading-weight", type=float, default=1.0,
                         help="heading loss weight, or 0 for GPS-only training")
     parser.add_argument("--heading-gem", action="store_true",
@@ -421,6 +441,12 @@ def main():
         parser.error("--zone-size-m requires DINOv2 training with GeM pooling and standard GPS features")
     if args.zone_mode == "soft" and args.zone_size_m is None:
         parser.error("--zone-mode soft requires --zone-size-m")
+    if args.spatial_attention != "none" and (args.zone_mode != "soft" or args.dino_pooling != "gem-strips"):
+        parser.error("--spatial-attention requires soft zones with gem-strips pooling")
+    if args.spatial_attention == "heading" and args.heading_weight <= 0:
+        parser.error("heading-conditioned spatial attention requires heading supervision")
+    if args.warm_start is not None and (args.backbone != "dinov2-small" or args.evaluate):
+        parser.error("--warm-start applies to DINOv2 training")
     if args.zone_refiner_widths is not None and (
         args.zone_size_m is None or any(width < 1 for width in args.zone_refiner_widths)
     ):
@@ -485,6 +511,7 @@ def main():
             ),
             "video_view_cap": checkpoint.get("video_view_cap"),
             "training_seed": checkpoint.get("training_seed"),
+            "warm_start": checkpoint.get("warm_start"),
             "pair_weight": checkpoint.get("pair_weight", 0.0),
             "zone_loss_weight": checkpoint.get("zone_loss_weight"),
             "validation": checkpoint["validation"],

@@ -232,3 +232,85 @@ class Dinov2ImageGPSModel(nn.Module):
 
     def forward(self, images, *, include_heading: bool = True):
         return self.predict_embeddings(self.encode(images), include_heading=include_heading)
+
+
+class SpatialDinov2ImageGPSModel(Dinov2ImageGPSModel):
+    """Add a local GPS correction from a query over 16 DINO patch regions."""
+
+    def __init__(self, *, spatial_attention, **kwargs):
+        super().__init__(**kwargs)
+        if spatial_attention not in ("visual", "heading") or self.pooling != "gem-strips":
+            raise ValueError("Spatial attention needs visual or heading mode with GeM and strips")
+        if self.zone_grid is None or self.zone_mode != "soft":
+            raise ValueError("The spatial GPS correction requires a soft zone grid")
+        self.spatial_attention_mode = spatial_attention
+        self.spatial_base_width = 6 * self.hidden_size
+        self.embedding_width = self.spatial_base_width + 16 * self.hidden_size
+        with torch.random.fork_rng(devices=[]):
+            self.spatial_attention = nn.ModuleDict({
+                "patch": nn.Linear(self.hidden_size, 128),
+                "query": nn.Linear(self.hidden_size, 128),
+                "yaw": nn.Linear(2, 128, bias=False),
+                "attention": nn.MultiheadAttention(128, 4, batch_first=True),
+                "output": nn.Sequential(nn.LayerNorm(128), nn.Linear(128, 2)),
+            })
+            self.spatial_attention["coordinates"] = nn.Embedding(16, 128)
+            nn.init.normal_(self.spatial_attention["coordinates"].weight, std=0.02)
+        nn.init.zeros_(self.spatial_attention["output"][-1].weight)
+        nn.init.zeros_(self.spatial_attention["output"][-1].bias)
+
+    @torch.no_grad()
+    def encode(self, images):
+        tokens = self.backbone(pixel_values=images).last_hidden_state
+        patch = self.backbone.config.patch_size
+        rows, columns = images.shape[-2] // patch, images.shape[-1] // patch
+        patches = tokens[:, 1:].reshape(len(images), rows, columns, self.hidden_size).permute(0, 3, 1, 2)
+        spatial = patches.contiguous() if self.contiguous_pooling else patches
+        strips = F.adaptive_avg_pool2d(spatial, (1, 4)).flatten(1)
+        gem = F.softplus(patches).pow(3).mean(dim=(2, 3)).pow(1 / 3)
+        gem = F.layer_norm(gem, (self.hidden_size,))
+        regions = F.adaptive_avg_pool2d(spatial, (4, 4)).flatten(2).transpose(1, 2).flatten(1)
+        return torch.cat((tokens[:, 0], strips, gem, regions), dim=1)
+
+    def predict_embeddings(self, embeddings, *, include_heading=True):
+        with_yaw = self.spatial_attention_mode == "heading"
+        outputs = super().predict_embeddings(
+            embeddings[:, :self.spatial_base_width], include_heading=include_heading or with_yaw,
+        )
+        layers = self.spatial_attention
+        regions = embeddings[:, self.spatial_base_width:].reshape(len(embeddings), 16, self.hidden_size)
+        regions = layers["patch"](regions) + layers["coordinates"].weight
+        query = layers["query"](embeddings[:, :self.hidden_size])
+        # The GPS loss can train the query, while yaw itself remains supervised by heading labels.
+        yaw = (F.normalize(outputs["heading"].detach(), dim=1) if with_yaw
+               else query.new_zeros((len(query), 2)))
+        query = (query + layers["yaw"](yaw)).unsqueeze(1)
+        pooled, _ = layers["attention"](query, regions, regions, need_weights=False)
+        outputs["position"] = outputs["position"] + layers["output"](pooled.squeeze(1))
+        if with_yaw and not include_heading:
+            del outputs["heading"]
+        return outputs
+
+
+class PatchFeatureDinov2ImageGPSModel(Dinov2ImageGPSModel):
+    """Expose the cached 4×4 grid while retaining the original trained heads."""
+
+    encode = SpatialDinov2ImageGPSModel.encode
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        if self.pooling != "gem-strips":
+            raise ValueError("Patch retrieval requires GeM and strip features")
+        self.spatial_base_width = 6 * self.hidden_size
+        self.embedding_width = self.spatial_base_width + 16 * self.hidden_size
+
+    def predict_embeddings(self, embeddings, *, include_heading=True):
+        return super().predict_embeddings(embeddings[:, :self.spatial_base_width], include_heading=include_heading)
+
+
+def make_dinov2_model(*, spatial_attention="none", patch_features=False, **kwargs):
+    if patch_features:
+        return PatchFeatureDinov2ImageGPSModel(**kwargs)
+    if spatial_attention == "none":
+        return Dinov2ImageGPSModel(**kwargs)
+    return SpatialDinov2ImageGPSModel(spatial_attention=spatial_attention, **kwargs)

@@ -88,7 +88,7 @@ def load_or_encode(model, loaders, args, device, split):
     if path.is_file():
         try:
             embeddings = torch.load(path, map_location="cpu", weights_only=True)
-            width = model.hidden_size * (5 if model.pooling == "quadrants" else 6)
+            width = getattr(model, "embedding_width", model.hidden_size * (5 if model.pooling == "quadrants" else 6))
             shape = (len(loaders), len(loaders[0].dataset), width)
             if isinstance(embeddings, torch.Tensor) and embeddings.shape == shape:
                 print(f"Reused {split} DINOv2 features from {path}", flush=True)

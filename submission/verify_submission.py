@@ -13,14 +13,15 @@ from PIL import Image, ImageOps
 import torch
 
 from image2gps.data import GPSFrame, ImageTransform, distance_m
-from image2gps.model import Dinov2ImageGPSModel, ImageGPSModel
+from image2gps.model import ImageGPSModel, make_dinov2_model
+from image2gps.retrieval import HeadingRetrieval
 from submission.export_submission import import_file
 
 
 def reference_model(checkpoint):
     info = checkpoint["model_info"]
     if info["backbone"] == "dinov2-small":
-        model = Dinov2ImageGPSModel(
+        model = make_dinov2_model(
             config=info["backbone_config"],
             pooling=info.get("dino_pooling", "quadrants"),
             contiguous_pooling=info.get("contiguous_pooling", False),
@@ -29,11 +30,15 @@ def reference_model(checkpoint):
             zone_grid=info.get("zone_grid"),
             zone_refiner_widths=info.get("zone_refiner_widths", (128,)),
             heading_gem=info.get("heading_gem", False),
+            spatial_attention=info.get("spatial_attention", "none"),
+            patch_features=bool(checkpoint.get("retrieval", {}).get("patch_weight")),
         )
     elif info["backbone"] == "resnet18":
         model = ImageGPSModel(pretrained=False)
     else:
         raise ValueError(f"Unsupported reference backbone: {info['backbone']}")
+    if "retrieval" in checkpoint:
+        model.retrieval = HeadingRetrieval(**checkpoint["retrieval"])
     model.load_state_dict(checkpoint["model"], strict=True)
     return model.eval()
 
@@ -90,7 +95,11 @@ def verify(checkpoint_path, bundle, csv_path, expected_path=None):
     with torch.inference_mode():
         reference = []
         for batch in images.split(4):
-            outputs = original(batch, include_heading=False)["position"]
+            if getattr(original, "retrieval", None) is None:
+                outputs = original(batch, include_heading=False)["position"]
+            else:
+                embeddings = original.encode(batch)
+                outputs, _ = original.retrieval(embeddings, original.predict_embeddings(embeddings))
             reference.extend(gps.decode(x) for x in outputs.tolist())
 
     start = time.perf_counter()

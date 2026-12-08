@@ -57,11 +57,19 @@ def import_file(path, module_name):
 def build_sources(checkpoint):
     info = checkpoint["model_info"]
     backbone = info["backbone"]
+    retrieval_kwargs = checkpoint.get("retrieval")
+    patch_features = bool(retrieval_kwargs and retrieval_kwargs.get("patch_weight"))
     upstream_model = (REPO / "image2gps/model.py").read_text(encoding="utf-8")
     upstream_data = (REPO / "image2gps/data.py").read_text(encoding="utf-8")
     if backbone == "dinov2-small":
+        spatial_attention = info.get("spatial_attention", "none")
+        definitions = ("projection", "DINO_POOLING", "DINO_GPS_CORRECTIONS", "Dinov2ImageGPSModel")
+        if spatial_attention != "none" or patch_features:
+            definitions += ("SpatialDinov2ImageGPSModel",)
+        if patch_features:
+            definitions += ("PatchFeatureDinov2ImageGPSModel",)
         core = upstream_definitions(
-            upstream_model, ("projection", "DINO_POOLING", "DINO_GPS_CORRECTIONS", "Dinov2ImageGPSModel")
+            upstream_model, definitions,
         )
         if core.count(TRANSFORMERS_INIT) != 1:
             raise ValueError("The upstream DINOv2 constructor changed. Review the adapter.")
@@ -78,6 +86,11 @@ def build_sources(checkpoint):
             "zone_refiner_widths": info.get("zone_refiner_widths", (128,)),
             "heading_gem": info.get("heading_gem", False),
         }
+        if patch_features:
+            base_class = "PatchFeatureDinov2ImageGPSModel"
+        elif spatial_attention != "none":
+            base_class = "SpatialDinov2ImageGPSModel"
+            kwargs["spatial_attention"] = spatial_attention
     elif backbone == "resnet18":
         core = upstream_definitions(upstream_model, ("projection", "ImageGPSModel"))
         native = ""
@@ -85,6 +98,17 @@ def build_sources(checkpoint):
         kwargs = {"pretrained": False}
     else:
         raise ValueError(f"Unsupported backbone {backbone!r}; review the adapter.")
+
+    retrieval = ""
+    if retrieval_kwargs is not None:
+        if backbone != "dinov2-small":
+            raise ValueError("The retrieval adapter requires DINOv2")
+        source = (REPO / "image2gps/retrieval.py").read_text(encoding="utf-8")
+        retrieval = upstream_definitions(source, (
+            "descriptor", "best_view_per_anchor", "visual_candidates", "heading_scores", "weighted_position",
+            "candidate_spread_m", "visual_confidence", "blend_positions", "patch_similarity",
+            "patch_reference_ids", "HeadingRetrieval",
+        ))
 
     # The full GPSFrame definition preserves the training origin, radius and
     # conversion verbatim. Its Sample annotation is deferred in this module.
@@ -106,9 +130,9 @@ from torch.nn import functional as F
 from torchvision.models import resnet18, ResNet18_Weights
 
 """ + "\n\n".join((
-        native, core, gps,
+        native, core, gps, retrieval,
         f"SubmissionBackbone = {base_class}\nMODEL_KWARGS = {pformat(kwargs)}\n"
-        f"GPS_FRAME = {pformat(checkpoint['gps_frame'])}",
+        f"GPS_FRAME = {pformat(checkpoint['gps_frame'])}\nRETRIEVAL_KWARGS = {pformat(retrieval_kwargs)}",
         (HERE / "model_adapter.py").read_text(encoding="utf-8"),
     ))
     preprocess = header + """

@@ -1,0 +1,67 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1770 1460" width="1770" height="1460" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="1770" height="1460" fill="#ffffff" /><defs>
+<marker id="a" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="14" markerHeight="14" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0L10,5L0,10z" fill="#8a8a8a" /></marker>
+<marker id="an" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="16" markerHeight="16" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0L10,5L0,10z" fill="#0e8a63" /></marker>
+</defs>
+
+
+<path d="M270,450V490H1230V760" marker-end="url(#an)" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<path d="M620,450V490" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<path d="M970,450V490" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<path d="M240,630V710H1230" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<path d="M1230,860V930" marker-end="url(#an)" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<path d="M1230,1100V1030" marker-end="url(#an)" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<path d="M1080,1005H990V1150H740" marker-end="url(#an)" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<path d="M1230,490H1580V760" marker-end="url(#an)" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<path d="M1580,860V980H1380" marker-end="url(#an)" fill="none" stroke="#0e8a63" stroke-width="3.5" />
+<circle cx="620" cy="490" r="6" fill="#0e8a63" /><circle cx="970" cy="490" r="6" fill="#0e8a63" /><circle cx="1230" cy="710" r="6" fill="#0e8a63" /><circle cx="1230" cy="490" r="6" fill="#0e8a63" />
+
+
+<path d="M530,452V528" fill="none" stroke="#ffffff" stroke-width="12" />
+<path d="M880,452V758" fill="none" stroke="#ffffff" stroke-width="12" />
+<path d="M820,672V758" fill="none" stroke="#ffffff" stroke-width="12" />
+
+
+<path d="M530,120V180" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M470,280V315H180V350" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M530,280V350" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M590,280V315H880V350" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M180,450V530" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M530,450V530" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M880,450V760" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M330,580H380" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M180,630V760" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M290,630V670H820V760" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M180,860V980H320" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M880,860V980H740" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M530,1030V1100" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+<path d="M530,1200V1270" marker-end="url(#a)" fill="none" stroke="#8a8a8a" stroke-width="2.5" />
+
+
+<g><rect x="320" y="20" width="420" height="100" rx="14" fill="#f1efe8" stroke="#b4b0a5" stroke-width="2" /><text x="530" y="64" fill="#3d3b36" font-size="26" font-weight="600" text-anchor="middle">Photo → preprocess.py</text><text x="530" y="96" fill="#3d3b36" font-size="21" text-anchor="middle" fill-opacity="0.88">Pad to 224×224, normalize</text></g>
+<g><rect x="320" y="180" width="420" height="100" rx="14" fill="#f1efe8" stroke="#b4b0a5" stroke-width="2" /><text x="530" y="224" fill="#3d3b36" font-size="26" font-weight="600" text-anchor="middle">DINOv2-small backbone</text><text x="530" y="256" fill="#3d3b36" font-size="21" text-anchor="middle" fill-opacity="0.88">Frozen, 12 layers, 384-d</text></g>
+<g><rect x="30" y="350" width="300" height="100" rx="14" fill="#f1efe8" stroke="#b4b0a5" stroke-width="2" /><text x="180" y="394" fill="#3d3b36" font-size="26" font-weight="600" text-anchor="middle">CLS token</text><text x="180" y="426" fill="#3d3b36" font-size="21" text-anchor="middle" fill-opacity="0.88">Whole-image summary</text></g>
+<g><rect x="380" y="350" width="300" height="100" rx="14" fill="#f1efe8" stroke="#b4b0a5" stroke-width="2" /><text x="530" y="394" fill="#3d3b36" font-size="26" font-weight="600" text-anchor="middle">Strip pooling</text><text x="530" y="426" fill="#3d3b36" font-size="21" text-anchor="middle" fill-opacity="0.88">4 vertical slices</text></g>
+<g><rect x="730" y="350" width="300" height="100" rx="14" fill="#f1efe8" stroke="#b4b0a5" stroke-width="2" /><text x="880" y="394" fill="#3d3b36" font-size="26" font-weight="600" text-anchor="middle">GeM pooling</text><text x="880" y="426" fill="#3d3b36" font-size="21" text-anchor="middle" fill-opacity="0.88">All patches, p=3</text></g>
+<g><rect x="30" y="530" width="300" height="100" rx="14" fill="#eeedfc" stroke="#7c74d6" stroke-width="2" /><text x="180" y="574" fill="#3c3489" font-size="26" font-weight="600" text-anchor="middle">Shared projection</text><text x="180" y="606" fill="#3c3489" font-size="21" text-anchor="middle" fill-opacity="0.88">Linear 384→256</text></g>
+<g><rect x="380" y="530" width="300" height="100" rx="14" fill="#faece7" stroke="#d99a86" stroke-width="2" stroke-dasharray="8 6" /><text x="530" y="574" fill="#8c2f13" font-size="26" font-weight="600" text-anchor="middle">Heading head</text><text x="530" y="606" fill="#8c2f13" font-size="21" text-anchor="middle" fill-opacity="0.88">Training only</text></g>
+<g><rect x="30" y="760" width="300" height="100" rx="14" fill="#eeedfc" stroke="#7c74d6" stroke-width="2" /><text x="180" y="804" fill="#3c3489" font-size="26" font-weight="600" text-anchor="middle">Base position</text><text x="180" y="836" fill="#3c3489" font-size="21" text-anchor="middle" fill-opacity="0.88">Linear 256→2</text></g>
+<g><rect x="730" y="760" width="300" height="100" rx="14" fill="#eeedfc" stroke="#7c74d6" stroke-width="2" /><text x="880" y="804" fill="#3c3489" font-size="26" font-weight="600" text-anchor="middle">Zone branch</text><text x="880" y="836" fill="#3c3489" font-size="21" text-anchor="middle" fill-opacity="0.88">31 cells + refiner</text></g>
+<g><rect x="1080" y="760" width="300" height="100" rx="14" fill="#e1f5ec" stroke="#0e8a63" stroke-width="3.5" /><text x="1230" y="804" fill="#075a40" font-size="26" font-weight="600" text-anchor="middle">Lookup descriptor</text><text x="1230" y="836" fill="#075a40" font-size="21" text-anchor="middle" fill-opacity="0.88">2,560-d, unit length</text></g>
+<g><rect x="1430" y="760" width="300" height="100" rx="14" fill="#e1f5ec" stroke="#0e8a63" stroke-width="3.5" /><text x="1580" y="804" fill="#075a40" font-size="26" font-weight="600" text-anchor="middle">Heading predictor</text><text x="1580" y="836" fill="#075a40" font-size="21" text-anchor="middle" fill-opacity="0.88">36 direction bins</text></g>
+<g><rect x="320" y="930" width="420" height="100" rx="14" fill="#f1efe8" stroke="#b4b0a5" stroke-width="2" /><text x="530" y="974" fill="#3d3b36" font-size="26" font-weight="600" text-anchor="middle">Add</text><text x="530" y="1006" fill="#3d3b36" font-size="21" text-anchor="middle" fill-opacity="0.88">East, north in scaled units</text></g>
+<g><rect x="1080" y="930" width="300" height="100" rx="14" fill="#e1f5ec" stroke="#0e8a63" stroke-width="3.5" /><text x="1230" y="974" fill="#075a40" font-size="26" font-weight="600" text-anchor="middle">k-NN lookup</text><text x="1230" y="1006" fill="#075a40" font-size="21" text-anchor="middle" fill-opacity="0.88">10 closest, weighted</text></g>
+<g><rect x="320" y="1100" width="420" height="100" rx="14" fill="#e1f5ec" stroke="#0e8a63" stroke-width="3.5" /><text x="530" y="1144" fill="#075a40" font-size="26" font-weight="600" text-anchor="middle">Blend</text><text x="530" y="1176" fill="#075a40" font-size="21" text-anchor="middle" fill-opacity="0.88">80% lookup + 20% regression</text></g>
+<g><rect x="1080" y="1100" width="300" height="122" rx="14" fill="#e1f5ec" stroke="#0e8a63" stroke-width="3.5" /><text x="1230" y="1142" fill="#075a40" font-size="26" font-weight="600" text-anchor="middle">Stored database</text><text x="1230" y="1174" fill="#075a40" font-size="21" text-anchor="middle" fill-opacity="0.88">6,507 images, GPS, heading</text><text x="1230" y="1204" fill="#075a40" font-size="21" text-anchor="middle" fill-opacity="0.88">Video frames −0.03</text></g>
+<g><rect x="320" y="1270" width="420" height="100" rx="14" fill="#f1efe8" stroke="#b4b0a5" stroke-width="2" /><text x="530" y="1314" fill="#3d3b36" font-size="26" font-weight="600" text-anchor="middle">GPSFrame decode</text><text x="530" y="1346" fill="#3d3b36" font-size="21" text-anchor="middle" fill-opacity="0.88">×70.6 m → lat, lon</text></g>
+
+
+<text x="1215" y="578" text-anchor="end" fill="#075a40" font-size="19" font-weight="600">CLS + strips + GeM</text>
+<text x="1215" y="604" text-anchor="end" fill="#075a40" font-size="19" font-weight="600">2,304 numbers</text>
+<text x="1215" y="696" text-anchor="end" fill="#075a40" font-size="19" font-weight="600">shared projection × ½</text>
+<text x="1246" y="1072" fill="#075a40" font-size="19" font-weight="600">compare</text>
+<text x="1480" y="966" text-anchor="middle" fill="#075a40" font-size="19" font-weight="600">heading bonus</text>
+<text x="865" y="1138" text-anchor="middle" fill="#075a40" font-size="19" font-weight="600">lookup position</text>
+<text x="545" y="1072" fill="#66635c" font-size="19">regression position</text>
+<rect x="30" y="1408" width="26" height="26" rx="5" fill="#f1efe8" stroke="#b4b0a5" stroke-width="2" /><text x="68" y="1429" fill="#3d3b36" font-size="21">Frozen or fixed</text><rect x="290" y="1408" width="26" height="26" rx="5" fill="#eeedfc" stroke="#7c74d6" stroke-width="2" /><text x="328" y="1429" fill="#3d3b36" font-size="21">Trained</text><rect x="460" y="1408" width="26" height="26" rx="5" fill="#faece7" stroke="#d99a86" stroke-width="2" stroke-dasharray="5 4" /><text x="498" y="1429" fill="#3d3b36" font-size="21">Training only (dropped at inference)</text><rect x="940" y="1408" width="26" height="26" rx="5" fill="#e1f5ec" stroke="#0e8a63" stroke-width="3.5" /><text x="978" y="1429" fill="#3d3b36" font-size="21">New: lookup branch</text></svg>

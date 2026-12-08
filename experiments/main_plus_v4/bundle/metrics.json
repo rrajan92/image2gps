@@ -1,0 +1,21 @@
+{
+  "lookup": {
+    "references": 6507,
+    "video_references": 4871,
+    "pca_width": 512,
+    "k": 10,
+    "temperature": 0.01,
+    "heading_bonus": 0.03,
+    "retrieval_weight": 0.9,
+    "heading_bins": 36,
+    "zones": 31,
+    "zone_width": 0.5668304792969843,
+    "database_splits": [
+      "training",
+      "validation"
+    ]
+  },
+  "native_encoder_min_cosine": 0.9999971389770508,
+  "image_vs_cached_max_m": 0.0033385509109682848,
+  "model_pt_bytes": 196189239
+}
